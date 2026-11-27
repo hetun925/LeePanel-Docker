@@ -41,7 +41,8 @@ RUST_LOG=info
   配好 HTTPS 反向代理后改为 `auto` 或 `true`。
 - **不要**把 `.env` 放进 Git、截图或聊天记录。
 - 首次成功启动后可从 `.env` 删除 `LEEPANEL_ADMIN_PASSWORD`（服务端已保存哈希，会忽略该变量）；
-  轮换口令时再写入新口令并临时设置 `LEEPANEL_ADMIN_PASSWORD_FORCE_RESET=1`。
+  轮换口令时再写入新口令并临时设置 `LEEPANEL_ADMIN_PASSWORD_FORCE_RESET=1`，
+  执行 `docker compose up -d` 重建容器（`restart` 不会读取新的 `.env`）。
 
 如果飞牛界面不允许单独放 `.env`，可以直接把变量写进 Compose 的 `environment:`，
 但不要把真实口令提交到任何仓库。

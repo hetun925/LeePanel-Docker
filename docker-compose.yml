@@ -22,12 +22,12 @@ services:
       # missing). Once an admin exists it is ignored and may be removed from
       # .env; use LEEPANEL_ADMIN_PASSWORD_FORCE_RESET=1 to rotate it later.
       LEEPANEL_ADMIN_PASSWORD: ${LEEPANEL_ADMIN_PASSWORD:-}
-      # One-shot password reset; remove after the first successful restart.
-      # LEEPANEL_ADMIN_PASSWORD_FORCE_RESET: "1"
+      # One-shot password reset; remove after the first successful start.
+      LEEPANEL_ADMIN_PASSWORD_FORCE_RESET: ${LEEPANEL_ADMIN_PASSWORD_FORCE_RESET:-}
       # Optional: only set this if you want to supply the master key through the
       # environment. Leave unset to auto-generate /data/master.key; an empty
       # value is treated as unset by the server.
-      # LEEPANEL_MASTER_KEY: ${LEEPANEL_MASTER_KEY}
+      LEEPANEL_MASTER_KEY: ${LEEPANEL_MASTER_KEY:-}
       LEEPANEL_MASTER_KEY_FILE: ${LEEPANEL_MASTER_KEY_FILE:-/data/master.key}
       LEEPANEL_TRUST_PROXY: ${LEEPANEL_TRUST_PROXY:-false}
       # Set when served through an HTTPS reverse proxy, e.g.

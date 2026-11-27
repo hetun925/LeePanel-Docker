@@ -90,9 +90,10 @@ http://NAS_IP:18090
 使用管理员账号登录（默认用户名 `admin`，口令为 `.env` 中的 `LEEPANEL_ADMIN_PASSWORD`）。
 
 > 未设置 `LEEPANEL_ADMIN_PASSWORD` 且数据库中还没有管理员时，容器会以 exit 1 退出，
-> 日志会提示设置该变量后重启。首次成功启动后可以把该口令从 `.env` 删除（服务端会忽略）。
+> 日志会提示设置该变量后执行 `docker compose up -d` 重建容器。首次成功启动后可以把该口令从 `.env` 删除（服务端会忽略）。
 > 轮换口令请把新口令写入 `.env`，同时临时设置 `LEEPANEL_ADMIN_PASSWORD_FORCE_RESET=1`，
-> 启动成功一次后移除该标志和明文口令并重启。
+> 然后执行 `docker compose up -d`（必须重建容器，`docker compose restart` 不会读取新的 `.env`），
+> 启动成功一次后移除该标志和明文口令，再次执行 `docker compose up -d`。
 
 登录后请立即：
 
@@ -122,9 +123,10 @@ services:
       LEEPANEL_STATIC_DIR: /app/dist
       # 首次启动必填；已有管理员后可留空/删除
       LEEPANEL_ADMIN_PASSWORD: ${LEEPANEL_ADMIN_PASSWORD:-}
-      # LEEPANEL_ADMIN_PASSWORD_FORCE_RESET: "1"
-      # 可选：不设置则自动生成 /data/master.key
-      # LEEPANEL_MASTER_KEY: ${LEEPANEL_MASTER_KEY}
+      # 一次性口令轮换；改完 .env 后必须 docker compose up -d 重建容器
+      LEEPANEL_ADMIN_PASSWORD_FORCE_RESET: ${LEEPANEL_ADMIN_PASSWORD_FORCE_RESET:-}
+      # 可选：不设置则自动生成 /data/master.key；空值按未设置处理
+      LEEPANEL_MASTER_KEY: ${LEEPANEL_MASTER_KEY:-}
       LEEPANEL_MASTER_KEY_FILE: ${LEEPANEL_MASTER_KEY_FILE:-/data/master.key}
       LEEPANEL_TRUST_PROXY: ${LEEPANEL_TRUST_PROXY:-false}
       LEEPANEL_PUBLIC_ORIGIN: ${LEEPANEL_PUBLIC_ORIGIN:-}
@@ -225,7 +227,8 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # 覆盖而不是追加，避免客户端伪造 X-Forwarded-For 绕过登录限速
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
