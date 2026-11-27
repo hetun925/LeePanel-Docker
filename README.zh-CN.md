@@ -66,7 +66,7 @@ docker compose up -d
 
 浏览器打开 `http://NAS_IP:18090`。镜像：`ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
 
-文档：[部署说明](docs/DEPLOY.zh-CN.md) · [飞牛 NAS 部署](docs/NAS-FNOS.zh-CN.md) ·
+文档：[交付说明](docs/DELIVERY.zh-CN.md) · [部署说明](docs/DEPLOY.zh-CN.md) · [飞牛 NAS 部署](docs/NAS-FNOS.zh-CN.md) ·
 [更新、备份与恢复](docs/UPDATE-BACKUP.zh-CN.md) · [安全说明](docs/SECURITY.zh-CN.md) ·
 [源码审计与迁移方案](docs/AUDIT.zh-CN.md) · [测试报告与功能状态](docs/TEST-REPORT.zh-CN.md)
 
