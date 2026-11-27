@@ -1,0 +1,167 @@
+name: Compose Smoke
+
+# Verify that the published image actually starts through the repository's
+# docker-compose.yml, survives a restart and keeps its SQLite data.
+# Can be run manually against any tag/digest without rebuilding the image.
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Image reference to test"
+        required: false
+        default: "ghcr.io/ht845259223-ship-it/leepanel-docker:latest"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  compose:
+    name: Compose up and persistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ${{ inputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Best effort: make the GHCR package publicly pullable. This can fail if
+      # GITHUB_TOKEN is not allowed to change user-package visibility; the
+      # manual fallback is documented in docs/DEPLOY.zh-CN.md.
+      - name: Make GHCR package public
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api -X PATCH user/packages/container/leepanel-docker -f visibility=public >/dev/null 2>&1; then
+            echo "GHCR package visibility set to public"
+          else
+            echo "::warning::Could not change GHCR visibility with GITHUB_TOKEN; set it manually in package settings"
+          fi
+
+      - name: Start with docker compose and verify
+        run: |
+          set -euo pipefail
+
+          ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          PORT=18091
+          cleanup() {
+            docker compose logs --tail=100 || true
+            docker compose down -v || true
+          }
+          trap cleanup EXIT
+
+          {
+            echo "LEEPANEL_IMAGE=${IMAGE}"
+            echo "LEEPANEL_HOST_PORT=${PORT}"
+            echo "LEEPANEL_ADMIN_PASSWORD=${ADMIN_PASSWORD}"
+            echo "LEEPANEL_COOKIE_SECURE=false"
+          } > .env
+
+          docker compose config >/dev/null
+          docker compose up -d
+
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "${i}" -eq 60 ]; then
+              echo "::error::compose health check timed out"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "compose healthz OK"
+
+          curl -fsS "http://127.0.0.1:${PORT}/" | grep -q 'id="root"'
+          echo "compose index.html OK"
+
+          COOKIE_JAR="$(mktemp)"
+          LOGIN_BODY="$(mktemp)"
+          LOGIN_CODE="$(curl -s -o "${LOGIN_BODY}" -w '%{http_code}' -c "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"password\":\"${ADMIN_PASSWORD}\"}")"
+          case "${LOGIN_CODE}" in
+            200|204) echo "compose login OK (${LOGIN_CODE})" ;;
+            *) echo "::error::expected 200/204 for compose login, got ${LOGIN_CODE}"; exit 1 ;;
+          esac
+          CSRF="$(jq -r '.csrfToken // .csrf // empty' "${LOGIN_BODY}")"
+          if [ -z "${CSRF}" ]; then
+            echo "::error::compose login did not return a CSRF token"
+            exit 1
+          fi
+
+          SAVE_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+            -H 'Content-Type: application/json' \
+            -H "X-CSRF-Token: ${CSRF}" \
+            -d '{"command":"config_save","args":{"connection":{"id":"compose-persist","name":"compose-persist","host":"127.0.0.1","port":22,"username":"root","auth_type":"password","remember_me":false}}}')"
+          case "${SAVE_CODE}" in
+            200) echo "compose config saved OK" ;;
+            *) echo "::error::config_save failed (${SAVE_CODE})"; exit 1 ;;
+          esac
+
+          UID_IN_CONTAINER="$(docker compose exec -T leepanel id -u)"
+          if [ "${UID_IN_CONTAINER}" != "10001" ]; then
+            echo "::error::compose container uid is ${UID_IN_CONTAINER}, expected 10001"
+            exit 1
+          fi
+          echo "compose non-root uid OK"
+
+          if docker compose exec -T leepanel test -e /var/run/docker.sock; then
+            echo "::error::a Docker socket is visible inside the container"
+            exit 1
+          fi
+          DATA_MODE="$(docker compose exec -T leepanel stat -c '%a' /data)"
+          KEY_MODE="$(docker compose exec -T leepanel stat -c '%a' /data/master.key)"
+          if [ "${DATA_MODE}" != "700" ] || [ "${KEY_MODE}" != "600" ]; then
+            echo "::error::unexpected data permissions (/data=${DATA_MODE}, master.key=${KEY_MODE})"
+            exit 1
+          fi
+          echo "compose data permissions OK (700/600), no docker socket"
+
+          docker compose restart >/dev/null
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "${i}" -eq 60 ]; then
+              echo "::error::compose health check timed out after restart"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "compose restart OK"
+
+          RESTART_LOGIN_BODY="$(mktemp)"
+          RESTART_LOGIN_CODE="$(curl -s -o "${RESTART_LOGIN_BODY}" -w '%{http_code}' -c "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"password\":\"${ADMIN_PASSWORD}\"}")"
+          case "${RESTART_LOGIN_CODE}" in
+            200|204) echo "compose admin persisted across restart OK" ;;
+            *) echo "::error::login after compose restart failed (${RESTART_LOGIN_CODE})"; exit 1 ;;
+          esac
+          RESTART_CSRF="$(jq -r '.csrfToken // .csrf // empty' "${RESTART_LOGIN_BODY}")"
+          LIST_CODE="$(curl -s -o /tmp/compose-configs.json -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+            -H 'Content-Type: application/json' \
+            -H "X-CSRF-Token: ${RESTART_CSRF}" \
+            -d '{"command":"config_list","args":{}}')"
+          if [ "${LIST_CODE}" != "200" ] || ! jq -e '.data[] | select(.id == "compose-persist")' /tmp/compose-configs.json >/dev/null; then
+            echo "::error::compose config did not survive the restart (code ${LIST_CODE})"
+            cat /tmp/compose-configs.json
+            exit 1
+          fi
+          echo "compose config persisted across restart OK"
