@@ -15,6 +15,7 @@ import pt from './pt.json'
 import ko from './ko.json'
 
 const LANGUAGE_STORAGE_KEY = 'leepanel_language'
+const LANGUAGE_EXPLICIT_KEY = 'leepanel_language_explicit'
 
 /**
  * Read the language chosen in this browser. localStorage is synchronous and
@@ -30,19 +31,33 @@ export function readStoredLanguage(): string | null {
   }
 }
 
-export function storeLanguage(code: string): void {
+function isLanguageExplicit(): boolean {
+  try {
+    return localStorage.getItem(LANGUAGE_EXPLICIT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `explicit` marks a choice made in the language switcher. An auto-detected
+ * value is stored for the next page load but must not override a preference
+ * synced from SQLite on a different browser.
+ */
+export function storeLanguage(code: string, explicit = false): void {
   if (!isSupportedLanguage(code)) return
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, code)
+    if (explicit) localStorage.setItem(LANGUAGE_EXPLICIT_KEY, '1')
   } catch {
     /* storage disabled - the in-memory language still applies */
   }
 }
 
-export function applyLanguage(code: string): void {
+export function applyLanguage(code: string, explicit = false): void {
   if (!isSupportedLanguage(code)) return
   if (i18n.language !== code) void i18n.changeLanguage(code)
-  storeLanguage(code)
+  storeLanguage(code, explicit)
 }
 
 /** Language for the login page and the very first render. */
@@ -89,13 +104,19 @@ storeLanguage(initialLanguage)
  */
 export async function syncLanguageFromBackend(): Promise<void> {
   const local = readStoredLanguage()
+  const explicit = isLanguageExplicit()
   try {
     const saved = await invoke<string>('ui_state_get', { key: 'language' })
     if (isSupportedLanguage(saved)) {
-      if (!local) {
+      if (explicit) {
+        // The user picked a language in this browser; keep it and repair a
+        // stale SQLite row.
+        if (saved !== local) {
+          await invoke('ui_state_set', { key: 'language', value: local }).catch(() => {})
+        }
+      } else {
+        // First visit or only an auto-detected value: adopt the saved choice.
         applyLanguage(saved)
-      } else if (saved !== local) {
-        await invoke('ui_state_set', { key: 'language', value: local }).catch(() => {})
       }
       return
     }

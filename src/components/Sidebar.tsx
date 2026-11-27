@@ -692,7 +692,7 @@ export default function Sidebar({ onSelect, onConnect, onNew, onCreateConnection
                 key={l.code}
                 className={`lang-dropdown-item${i18n.language === l.code ? ' active' : ''}`}
                 onClick={() => {
-                  applyLanguage(l.code)
+                  applyLanguage(l.code, true)
                   invoke('ui_state_set', { key: 'language', value: l.code }).catch(() => {})
                   setLangDropdownOpen(false)
                 }}
