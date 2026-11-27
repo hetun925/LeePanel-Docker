@@ -802,12 +802,12 @@
     "updateReadyTitle": "Update Ready",
     "updateInstalled": "v{{version}} installed. Restart the app later to apply the update.",
     "updateTimedOut": "Update check timed out, please try again later.",
-    "updateManualDownload": "If automatic update fails, please download the latest version from https://www.LeePanel.com.",
+    "updateManualDownload": "If automatic update fails, please download the latest version from the project repository https://github.com/hetun925/LeePanel-Docker.",
     "fetchingVersion": "Fetching version info...",
     "clearingProxy": "Clearing proxy and retrying...",
     "updateFailedHint": "If update fails:",
     "updateFailedProxyHint": "If your computer uses a proxy, try enabling or disabling it, then retry;",
-    "updateFailedManualHint": "Download the latest version manually from our website:",
+    "updateFailedManualHint": "Download the latest version manually from the project repository:",
     "systemInfo": "System Info",
     "lastBoot": "Last Boot Time",
     "uptime": "Uptime",
@@ -1155,7 +1155,7 @@
     "line6": "Installer as small as 6 MB — lightweight and flexible! Completely replacing traditional browser-based panels.",
     "line7": "If you have any suggestions or feedback, feel free to share them in",
     "github": "GitHub Discussions",
-    "line8": "Website: https://www.LeePanel.com"
+    "line8": "Project repository: https://github.com/hetun925/LeePanel-Docker"
   },
   "logs": {
     "title": "Site Logs",

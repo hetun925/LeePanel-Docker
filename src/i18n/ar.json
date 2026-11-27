@@ -802,12 +802,12 @@
     "updateReadyTitle": "التحديث جاهز",
     "updateInstalled": "تم تثبيت v{{version}}. أعد تشغيل التطبيق لاحقًا لتطبيق التحديث.",
     "updateTimedOut": "انتهت مهلة التحقق من التحديث، يرجى المحاولة لاحقًا.",
-    "updateManualDownload": "إذا تعذر التحديث التلقائي، يرجى تنزيل أحدث إصدار من https://www.LeePanel.com.",
+    "updateManualDownload": "إذا تعذر التحديث التلقائي، يرجى تنزيل أحدث إصدار من مستودع المشروع https://github.com/hetun925/LeePanel-Docker.",
     "fetchingVersion": "جارٍ الحصول على معلومات الإصدار...",
     "clearingProxy": "جارٍ مسح الوكيل وإعادة المحاولة...",
     "updateFailedHint": "إذا فشل التحديث:",
     "updateFailedProxyHint": "إذا كان جهازك يستخدم وكيلًا، حاول تفعيله أو تعطيله ثم أعد المحاولة؛",
-    "updateFailedManualHint": "قم بتنزيل أحدث إصدار يدويًا من موقعنا:",
+    "updateFailedManualHint": "قم بتنزيل أحدث إصدار يدويًا من مستودع المشروع:",
     "systemInfo": "معلومات النظام",
     "lastBoot": "آخر إقلاع",
     "uptime": "وقت التشغيل",
@@ -1155,7 +1155,7 @@
     "line6": "المثبت بحجم 6 MB فقط — خفيف ومرن! يحل محل اللوحات التقليدية القائمة على المتصفح بالكامل.",
     "line7": "إذا كان لديك أي اقتراحات أو ملاحظات، لا تتردد في مشاركتها في",
     "github": "GitHub Discussions",
-    "line8": "الموقع: https://www.LeePanel.com"
+    "line8": "مستودع المشروع: https://github.com/hetun925/LeePanel-Docker"
   },
   "logs": {
     "title": "سجلات الموقع",

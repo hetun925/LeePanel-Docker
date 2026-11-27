@@ -802,12 +802,12 @@
     "updateReadyTitle": "Mise à jour prête",
     "updateInstalled": "v{{version}} installé. Redémarrez l'application plus tard pour appliquer la mise à jour.",
     "updateTimedOut": "La vérification des mises à jour a expiré, veuillez réessayer plus tard.",
-    "updateManualDownload": "Si la mise à jour automatique échoue, veuillez télécharger la dernière version sur https://www.LeePanel.com.",
+    "updateManualDownload": "Si la mise à jour automatique échoue, veuillez télécharger la dernière version depuis le dépôt du projet https://github.com/hetun925/LeePanel-Docker.",
     "fetchingVersion": "Récupération des informations de version...",
     "clearingProxy": "Suppression du proxy et nouvelle tentative...",
     "updateFailedHint": "Si la mise à jour échoue :",
     "updateFailedProxyHint": "Si votre ordinateur utilise un proxy, essayez de l'activer ou de le désactiver, puis réessayez ;",
-    "updateFailedManualHint": "Téléchargez manuellement la dernière version sur notre site :",
+    "updateFailedManualHint": "Téléchargez manuellement la dernière version depuis le dépôt du projet :",
     "systemInfo": "Informations système",
     "lastBoot": "Dernier démarrage",
     "uptime": "Temps de fonctionnement",
@@ -1155,7 +1155,7 @@
     "line6": "Installateur de seulement 6 Mo — léger et flexible ! Remplace complètement les panneaux traditionnels basés sur navigateur.",
     "line7": "Si vous avez des suggestions ou des retours, n'hésitez pas à les partager sur",
     "github": "GitHub Discussions",
-    "line8": "Site web : https://www.LeePanel.com"
+    "line8": "Dépôt du projet : https://github.com/hetun925/LeePanel-Docker"
   },
   "logs": {
     "title": "Journaux du site",

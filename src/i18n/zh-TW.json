@@ -802,12 +802,12 @@
     "updateReadyTitle": "更新就緒",
     "updateInstalled": "v{{version}} 已安裝。請稍後重啟應用以套用更新。",
     "updateTimedOut": "檢查更新超時，請稍後重試。",
-    "updateManualDownload": "如果無法自動更新，請到官網 https://www.LeePanel.com 下載最新版本。",
+    "updateManualDownload": "如果無法自動更新，請到專案倉庫 https://github.com/hetun925/LeePanel-Docker 下載最新版本。",
     "fetchingVersion": "正在取得版本資訊...",
     "clearingProxy": "正在清除代理並重試...",
     "updateFailedHint": "如果更新失敗：",
     "updateFailedProxyHint": "如果您的電腦使用代理，請嘗試開啟或關閉代理，然後重試；",
-    "updateFailedManualHint": "到我們的官網手工下載最新版：",
+    "updateFailedManualHint": "到專案倉庫手工下載最新版：",
     "systemInfo": "系統資訊",
     "lastBoot": "上次啟動時間",
     "uptime": "執行時間",
@@ -1155,7 +1155,7 @@
     "line6": "安裝包最小僅 6 MB 起，靈活小巧！徹底取代傳統瀏覽器面板。",
     "line7": "使用過程中如有任何建議或意見，歡迎前往",
     "github": "GitHub Discussions 交流反饋",
-    "line8": " 官網: https://www.LeePanel.com"
+    "line8": " 專案倉庫: https://github.com/hetun925/LeePanel-Docker"
   },
   "logs": {
     "title": "站點日誌",

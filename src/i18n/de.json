@@ -802,12 +802,12 @@
     "updateReadyTitle": "Update bereit",
     "updateInstalled": "v{{version}} installiert. Starten Sie die App später neu, um das Update anzuwenden.",
     "updateTimedOut": "Update-Prüfung hat zu lange gedauert. Bitte versuchen Sie es später erneut.",
-    "updateManualDownload": "Falls das automatische Update fehlschlägt, laden Sie die neueste Version von https://www.LeePanel.com herunter.",
+    "updateManualDownload": "Falls das automatische Update fehlschlägt, laden Sie die neueste Version aus dem Projekt-Repository https://github.com/hetun925/LeePanel-Docker herunter.",
     "fetchingVersion": "Versionsinformationen werden abgerufen...",
     "clearingProxy": "Proxy wird gelöscht und erneut versucht...",
     "updateFailedHint": "Wenn das Update fehlschlägt:",
     "updateFailedProxyHint": "Wenn Ihr Computer einen Proxy verwendet, versuchen Sie ihn zu aktivieren oder zu deaktivieren, und wiederholen Sie den Vorgang;",
-    "updateFailedManualHint": "Laden Sie die neueste Version manuell von unserer Website herunter:",
+    "updateFailedManualHint": "Laden Sie die neueste Version manuell aus dem Projekt-Repository herunter:",
     "systemInfo": "Systeminfo",
     "lastBoot": "Letzter Start",
     "uptime": "Laufzeit",
@@ -1155,7 +1155,7 @@
     "line6": "Installer nur 6 MB klein — leicht und flexibel! Ersetzt traditionelle browserbasierte Panels vollständig.",
     "line7": "Wenn Sie Vorschläge oder Feedback haben, teilen Sie diese gerne in",
     "github": "GitHub Discussions mit",
-    "line8": "Website: https://www.LeePanel.com"
+    "line8": "Projekt-Repository: https://github.com/hetun925/LeePanel-Docker"
   },
   "logs": {
     "title": "Site-Protokolle",
