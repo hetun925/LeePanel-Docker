@@ -16,15 +16,20 @@
 
 ### 发布验证
 
-以下两项只在 GitHub Actions 实际运行、镜像实际推送后填写；填写前，Docker/GHCR 相关验收项均按未验证处理。
+构建与双架构/Compose 验证均已在 GitHub Actions 完成（2026-11-27 23:20–23:35）：
 
-Actions 构建记录：
+- 构建与推送：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46019750562>（test + build 成功）
+- Image Smoke（amd64 + arm64）：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640>
+- Compose Smoke：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423>
 
-<!-- ACTIONS_RUN_URL -->
+镜像 index digest：
 
-镜像 digest：
+`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
 
-<!-- IMAGE_DIGEST -->
+- linux/amd64：`sha256:c8d1f20ebb7c3a78c574c5a98f0744165356699735576239933457860082fe3c`
+- linux/arm64：`sha256:3932faccdbc862c201576045fdf538255d59a295de08055b0bed3a1d702baf29`
+
+GHCR 包已可匿名读取 OCI index、两个架构的 manifest 与 config blob。首次 Docker Publish 的内置 smoke 因测试脚本对宿主临时目录执行 `ls` 失败；产品检查（health/登录/Cookie/CSRF/非 root 等）均通过，修正脚本后独立 Image/Compose Smoke 全部通过。详见测试报告第 4、5.5 节。
 
 ## 2. 5 分钟部署（Docker Compose）
 
@@ -63,7 +68,7 @@ docker compose logs -f --tail=100
 
 关键约束：
 
-- 架构：目标平台为 `linux/amd64`、`linux/arm64`；对应多架构镜像的构建与实机启动尚未验证（见第 7 节）。
+- 架构：目标平台为 `linux/amd64`、`linux/arm64`；多架构镜像构建与两个架构的容器启动已在 Actions 验证（见第 7 节）。
 - 网络：容器只需出站访问被管理服务器的 SSH 端口；面板默认映射为 `18090:8080`。
 - 使用范围：默认仅内网使用，不要把 `18090` 直接映射到公网。
 - 公网访问：必须通过 HTTPS 反向代理，并叠加 VPN/ZeroTier/Tailscale/Cloudflare Access 等访问控制；同时设置 `LEEPANEL_PUBLIC_ORIGIN=https://你的域名`（或 `LEEPANEL_COOKIE_SECURE=true`）。
@@ -119,29 +124,29 @@ docker compose logs -f --tail=100
 
 | # | 验收项 | 状态 | 证据/说明（摘要） |
 |---|--------|------|-------------------|
-| 1 | Docker 镜像可以成功构建 | ⏳ 未验证 | Dockerfile 已编写；本机无 Docker；Actions 未运行 |
-| 2 | Docker Compose 可以启动 | ⏳ 未验证 | compose 文件已编写；尚未启动 |
-| 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开本机服务，登录表单渲染；`/healthz` 200 |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run 46019750562 的 build 成功；index digest `sha256:3acf…45a3` |
+| 2 | Docker Compose 可以启动 | ✅ 已验证 | Compose Smoke 46026070423 真实 `docker compose up -d`、healthy |
+| 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开本机服务，登录表单渲染；`/healthz` 200；容器内同样通过 |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后恢复登录表单；匿名 `/api/auth/me` 401 |
-| 5 | SQLite 数据重启后不丢失 | ⚠️ 部分 | 进程级验证通过；Docker 卷未验证 |
+| 5 | SQLite 数据重启后不丢失 | ✅ 已验证 | 进程级 + 容器级（两架构/Compose）均验证重启后登录与 `config_list` 仍可用 |
 | 6 | SSH 密码登录正常 | ✅ 已验证 | 本机 `ssh2` 测试服务器；HTTP API 与浏览器 UI 均登录成功 |
 | 7 | SSH 私钥登录正常 | ✅ 已验证 | 明文私钥、带口令私钥均成功；错误口令被拒绝 |
 | 8 | 浏览器终端能正常输入和输出 | ✅ 已验证 | headless Chrome：原版 UI 中 xterm 输入 `echo` 并显示回显 |
 | 9 | 多台服务器能独立管理 | ✅ 已验证 | 两个并发 SSH 会话输出互不串线，操作均带 sessionId |
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传/下载、新建/重命名/删除通过；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下重连后继续输入/执行；服务端重启后自动重连并保持登录 |
-| 12 | 容器重启后服务器配置仍然存在 | ⚠️ 部分 | 仅进程级验证；未在 Docker 容器/卷中验证 |
-| 13 | amd64 镜像测试通过 | ⏳ 未验证 | Actions 冒烟任务已编写，未运行 |
-| 14 | arm64 镜像测试通过 | ⏳ 未验证 | Actions 使用 QEMU；未运行 |
-| 15 | GHCR 镜像可以拉取 | ⏳ 未验证 | 工作流未推送；包可见性未设置 |
+| 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存连接 → 重启 → 重新登录并 `config_list` 仍返回该连接（Image/Compose Smoke） |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | Image Smoke 46026075640 amd64 任务通过 |
+| 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 arm64 任务在 QEMU 下通过 |
+| 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 index/manifest/config blob（两架构）；smoke 按 digest 实际拉取并启动 |
 
-第 1、2、13、14、15 行涉及 Docker 镜像构建、Compose 启动、双架构冒烟与 GHCR 拉取；待 GitHub Actions 与 compose 实际运行后，按测试报告第 4 节记录结果并更新本表，当前保持“未验证”。
+第 1、2、13、14、15 行的证据与运行链接见测试报告第 4、5.5 节。注意：首次 Docker Publish 的内置 smoke 失败是测试脚本对宿主目录执行 `ls` 的权限问题；产品检查均通过，修正后独立 Image/Compose Smoke 全绿。
 
 ## 8. 已知限制
 
 - 本机 SSH/SFTP 测试使用 Node.js `ssh2` 测试服务器（真实 SSH/SFTP 协议、模拟远端 shell），不是真实 Linux 主机；LNMP、站点、数据库、Redis、Docker 管理、防火墙、监控等业务命令仍未验证。
 - 浏览器文件选择器上传/下载的真实交互未用 UI 完整走通；HTTP 分块传输接口已单独验证，但 100 MB 大文件与断点续传未验证。
-- Docker 镜像构建、Compose 启动、amd64/arm64 冒烟与 GHCR 拉取均待 Actions/实际环境运行后确认；本机无 Docker。
+- Docker 镜像构建、Compose 启动、amd64/arm64 冒烟与 GHCR 匿名读取已在 GitHub Actions 完成；本机无 Docker，未在本机重复。真实 NAS 的 SMB/NFS 挂载、TLS 反向代理、升级回滚演练仍未执行。
 - 公网暴露前必须部署 HTTPS 反向代理并叠加 VPN/访问控制；默认仅建议内网使用。
 - WebSocket 断线期间的终端输出不会回放；桌面版私钥路径/原生保存对话框不能直接用于 Web。
 - 旧库凭据迁移样本尚未实测；`PhpPanel`/`NginxPanel` 未接线，Redis 无恢复功能。

@@ -3,8 +3,11 @@
 > 本文以飞牛 fnOS 的 Docker Compose 使用方式为例。不同版本的界面文字可能略有差异，核心是
 > “新建 Compose 项目 → 填镜像/端口/卷 → 启动”。
 >
-> **前提**：LeePanel-Docker 的 Web 功能尚未在本文写作时完成真实测试。请先看
-> `docs/TEST-REPORT.zh-CN.md`；只有标为“已验证”的项目才可按已完成对待。
+> **前提**：Docker 多架构构建、Compose 启动、登录与数据持久化已在 GitHub Actions
+> 实测通过；SSH/SFTP/终端在本机真实协议测试服务器上通过。LNMP、站点、数据库、
+> Redis、Docker 管理等业务模块仍未在真实 Linux 主机联调。请以
+> `docs/TEST-REPORT.zh-CN.md` 的“已验证/未验证”记录为准，不要因为镜像能启动就认为
+> 所有业务功能都可用。
 
 ## 1. 准备
 

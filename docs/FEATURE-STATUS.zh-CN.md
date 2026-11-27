@@ -1,6 +1,6 @@
 # 功能完成度清单（原版 vs Web 版）
 
-> 截至 2026-11-27 22:50，阶段 3（认证、SSH/SFTP、浏览器终端、多会话、WS/SSH 重连已验证；Docker/GHCR 待验）。
+> 截至 2026-11-27 23:35，阶段 4（认证、SSH/SFTP、浏览器终端、多会话、WS/SSH 重连、Docker 多架构构建/启动/持久化、Compose、GHCR 匿名读取已验证）。
 > “原版”指上游桌面应用的真实实现；“Web 版”指本仓库当前的适配状态。
 > **未验证 ≠ 已完成**；SSH/SFTP 测试使用本机 `ssh2` 测试服务器（真实协议，模拟远端 shell），不是真实 Linux 主机。
 > 详情与证据见 `docs/TEST-REPORT.zh-CN.md`。
@@ -58,9 +58,9 @@
 | 前端 | 文件选择器/下载/剪贴板 shim | ❌ 无 | 🟡 | 传输接口已验证；浏览器原生交互未完整联调 |
 | 前端 | 登录页/WebGate | ❌ 无 | ✅ | 本机浏览器验证：登录、刷新保持会话、退出回登录页 |
 | 其他 | 桌面上自动更新 | ✅ | ❌ | Web 用镜像更新 |
-| Docker | 镜像构建文件 | — | 🟡 | 已编写，未构建 |
-| Docker | Compose 部署 | — | 🟡 | 已编写，未启动 |
-| CI | GHCR 多架构发布 | — | 🟡 | 工作流已编写，未运行 |
+| Docker | 镜像构建/运行 | — | ✅ | Actions 构建 amd64+arm64；两架构均启动并通过健康检查/登录/持久化（Image Smoke 46026075640） |
+| Docker | Compose 部署 | — | ✅ | 真实 `docker compose up -d`、healthy、登录、重启持久化通过（Compose Smoke 46026070423） |
+| CI | GHCR 多架构发布 | — | ✅ | `latest` + digest；index/两架构 manifest/config blob 可匿名读取 |
 | 测试 | Rust Web 单元测试 | — | ✅ | 本机 `cargo test --features web`：93/93 |
 | 文档 | 部署/NAS/备份/安全 | — | 🟡 | 已编写，随实现更新 |
 

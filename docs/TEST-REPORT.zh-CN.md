@@ -3,8 +3,9 @@
 > **重要**：本文件只记录**实际执行过**的测试。没有执行过的项目必须写“未验证”，
 > 不能用“工作流成功”“代码看起来没问题”“页面能打开”代替真实功能测试。
 >
-> 最后更新：2026-11-27 22:50（阶段 3：本机 SSH/SFTP/私钥/多会话/浏览器终端实测通过；Docker/GHCR 待验）
-> 对应代码版本：待首次推送后填写 commit / 镜像 digest。
+> 最后更新：2026-11-27 23:35（阶段 4：GHCR 多架构镜像、Compose、双架构启动与持久化实测通过）
+> 对应镜像代码：`15e5bf3`（工作树 main 为 `86bd381`，其后的改动仅为 CI/文档）
+> 镜像 index digest：`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
 
 ## 1. 当前结论
 
@@ -14,8 +15,9 @@
 - **静态覆盖检查（本会话执行）**：`generate_handler!` 204 个命令与 `web/dispatch.rs` 204 个分支一一对应；前端 177 个 `invoke()` 命令全部有分发分支，参数名比对 0 个缺失。静态检查不证明运行行为。
 - **本机运行验证（本会话执行，2026-11-27 20:56–20:59、21:58）**：使用协作会话构建的 Windows debug 服务端 + `dist` 静态文件，在 18092 端口验证了健康检查、静态页、匿名拒绝、恶意 Origin 拒绝、登录/登出、Cookie 属性、CSRF、`config_list`、错误口令、WebSocket 握手、凭据加密落盘、进程重启后配置保留；并用 headless Chrome 158 实际打开登录页、登录进入原版 UI、刷新保持会话、退出回到登录页，0 个 JS 异常。21:58 又在 18094 端口用 Chrome 实测：杀掉服务端再重启后，页面保持登录并自动重建 WebSocket（收到新的 `web-connected`），0 个 JS 异常。详见第 5 节。
 - **SSH/SFTP/终端（本会话执行，2026-11-27 22:15–22:45）**：使用本机 Node.js `ssh2` 测试服务器（127.0.0.1:2223，独立于仓库）完成真实 SSH/SFTP 协议联调：密码登录、明文/加密私钥登录、错误私钥口令拒绝、TOFU 主机指纹确认、终端输入输出、`ssh_exec`、SFTP 列目录/读/写、HTTP 分块上传/下载、新建目录/重命名/删除、双会话输出隔离、WS 重连后 SSH 会话保持、杀掉并重启 SSH 目标后 `ssh_reconnect` 成功；并用 headless Chrome 走原版 UI 登录、点击连接、在 xterm 输入 `echo ui-terminal-ok` 并看到回显。详见第 5.4 节。
-- **仍未验证**：真实 Ubuntu/Debian 主机上的业务命令（LNMP、站点、数据库、Docker、防火墙、监控等）、压缩/解压/复制/移动、chmod 的实际权限位、浏览器文件选择器上传/下载交互、Docker 镜像构建/Compose/多架构/GHCR（本机无 Docker，Actions 未运行）。
-- 因此：**认证、SSH 连接与终端、SFTP 基础读写、多会话隔离已有本机真实协议证据；Docker 交付链路与大部分服务器管理模块仍不能声称通过。**
+- **Docker/GHCR（本会话执行，2026-11-27 23:20–23:35）**：Actions 构建并推送多架构镜像成功（`linux/amd64` + `linux/arm64`，index digest `sha256:3acf…45a3`）；独立 Image Smoke 在两个架构上分别启动容器，验证 `/healthz`、登录页、匿名 API/WS 拒绝、管理员登录、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在；Compose Smoke 用仓库 `docker-compose.yml` 真实 `up -d`，验证 healthy、登录、CSRF、重启持久化。GHCR 包可匿名读取 manifest 与 config blob（amd64/arm64 均 200）。
+- **仍未验证**：真实 Ubuntu/Debian 主机上的业务命令（LNMP、站点、数据库、Redis、Docker、防火墙、监控等）、压缩/解压/复制/移动、chmod 的实际权限位、浏览器文件选择器上传/下载交互、100 MB 大文件/断点续传、旧库明文迁移样本。
+- 因此：**认证、SSH 连接与终端、SFTP 基础读写、多会话隔离、Docker 多架构构建/启动/持久化已有真实证据；大部分服务器管理业务模块仍不能声称通过。**
 
 ### 1.1 审计环境（本机）
 
@@ -53,21 +55,21 @@
 
 | # | 验收项 | 状态 | 证据/说明 |
 |---|--------|------|-----------|
-| 1 | Docker 镜像可以成功构建 | ⏳ 未验证 | Dockerfile 已编写；本机无 Docker；尚未运行 Actions |
-| 2 | Docker Compose 可以启动 | ⏳ 未验证 | compose 文件已编写；尚未启动 |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46019750562](https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46019750562) 的 build 任务成功；index digest `sha256:3acf…45a3`（§4） |
+| 2 | Docker Compose 可以启动 | ✅ 已验证 | Compose Smoke run [46026070423](https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423) 真实 `docker compose up -d` 通过，healthy（§5.5） |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开 18092，渲染登录表单；服务端 `/healthz` 200、`/` 含 `id="root"`（第 5 节） |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后登录表单恢复；匿名 `/api/auth/me` 401 |
-| 5 | SQLite 数据重启后不丢失 | ⚠️ 部分 | 进程级验证：保存连接 → 停止进程 → 无管理员环境变量重启 → 登录成功且 `config_list`/UI 仍有该连接；Docker 卷未验证 |
+| 5 | SQLite 数据重启后不丢失 | ✅ 已验证 | 进程级已通过；容器级：Image Smoke 两架构 + Compose Smoke 均验证保存连接 → 重启 → 登录成功且 `config_list` 仍有该连接（§5.5） |
 | 6 | SSH 密码登录正常 | ✅ 已验证 | 本机 `ssh2` 测试服务器：HTTP API 与浏览器 UI 均用密码登录成功；`ssh_exec` 回显正确（5.4） |
 | 7 | SSH 私钥登录正常 | ✅ 已验证 | 明文私钥、带口令私钥均登录成功；错误口令被拒绝（5.4） |
 | 8 | 浏览器终端能正常输入和输出 | ✅ 已验证 | headless Chrome：登录原版 UI → 点击连接 → xterm 显示欢迎语/提示符 → 输入 `echo ui-terminal-ok` → 显示回显（5.4） |
 | 9 | 多台服务器能独立管理 | ✅ 已验证 | 两个并发 SSH 会话（密码 + 私钥），输出互不串线；会话级操作均带 sessionId（5.4） |
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传、HTTP 下载、新建目录/重命名/删除均通过（5.4）；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下断开并重连 WS，随后继续 `ssh_input`/`ssh_exec` 成功；服务端重启后浏览器自动重连并保持登录。断线期间输出仍不回放（已知限制） |
-| 12 | 容器重启后服务器配置仍然存在 | ⚠️ 部分 | 同上，仅进程级；未在 Docker 容器/卷中验证 |
-| 13 | amd64 镜像测试通过 | ⏳ 未验证 | Actions 冒烟任务已编写，未运行 |
-| 14 | arm64 镜像测试通过 | ⏳ 未验证 | Actions 使用 QEMU；未运行 |
-| 15 | GHCR 镜像可以拉取 | ⏳ 未验证 | 工作流未推送；包可见性未设置 |
+| 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存 `smoke-persist` 连接 → `docker restart` / `docker compose restart` → 重新登录并 `config_list` 仍返回该连接（§5.5） |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | Image Smoke run [46026075640](https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640) 的 amd64 任务通过 |
+| 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 arm64 任务在 QEMU 下通过（启动、登录、持久化均成功） |
+| 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 manifest + config blob（amd64/arm64 均 200）；两个 smoke 均按 digest 实际 `docker pull` 并启动。未在本机用无凭据 Docker 客户端复跑 |
 
 图例：✅ 已验证（附证据）｜⏳ 未验证｜❌ 未实现｜⚠️ 部分通过。
 
@@ -121,8 +123,8 @@ npm test
 | 终端 WS 输入输出 | 真实 PTY | ✅ API/WS 与浏览器 xterm 均实测输入输出 |
 | WS 自动重连 | 前端重连逻辑 | ✅ 服务端重启后自动重连并保持登录；活动 SSH 会话下重连 WS 后输入/执行继续成功 |
 | 大文件分块上传/下载校验 | SFTP | ✅ 小文件分块上传/下载内容校验通过；100 MB 大文件与断点续传未验证 |
-| 容器重启数据保留 | 持久化 | 进程重启已实测；容器卷未验证 |
-| amd64/arm64 启动 | 多架构 | 工作流已编写（QEMU），未运行 |
+| 容器重启数据保留 | 持久化 | ✅ Image Smoke（两架构）与 Compose Smoke 均实测重启后配置仍在 |
+| amd64/arm64 启动 | 多架构 | ✅ 两个架构均通过容器启动、登录与持久化检查（Image Smoke 46026075640） |
 
 ## 4. GitHub Actions / GHCR 状态
 
@@ -131,16 +133,19 @@ npm test
 - 平台：`linux/amd64,linux/arm64`
 - 推送：GHCR，`GITHUB_TOKEN`，`packages: write`
 - 构建前测试任务：`npm test`、`npm run build`、`cargo test --locked --no-default-features --features web`（任一失败则不发布镜像）
-- 冒烟：拉取构建 digest，启动容器，检查 `/healthz`、登录页 HTML、匿名 `/api/auth/me` 401/403、恶意 `Origin` 登录 403、管理员登录与 Cookie `HttpOnly; SameSite=Strict`、缺失 CSRF 403、带 CSRF 的已认证 `config_list`、错误口令被拒绝、未认证 API 401/403、非 root UID、`/data` 文件、重启后健康。
-- 当前状态：**未推送、未运行**。
-- 首次运行后必须记录：
-  - Actions run URL；
-  - 镜像 digest；
-  - amd64/arm64 冒烟结果；
-  - GHCR 包是否 public、匿名 `docker pull` 是否成功；
-  - 失败日志与修复 commit。
+- 冒烟：拉取构建 digest，启动容器，检查 `/healthz`、登录页 HTML、匿名 `/api/auth/me` 与匿名 WebSocket 401、恶意 `Origin` 登录 403、管理员登录与 Cookie `HttpOnly; SameSite=Strict`、缺失 CSRF 403、带 CSRF 的已认证 `config_list`、错误口令被拒绝、未认证 API 401/403、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在。
+- 构建运行：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46019750562>（test / build 成功；首次内置 smoke 因测试脚本对宿主持久目录执行 `ls` 而失败，产品检查均已通过）。
+- 修复：提交 `86bd381` 把宿主 `ls` 改为 `docker exec … test -s /data/data.db`，并新增独立 `Image Smoke` 与 `Compose Smoke` 工作流。
+- 复验运行：
+  - Image Smoke：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640>，amd64 + arm64 均成功（2026-11-27 23:34）。
+  - Compose Smoke：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423>，真实 `docker compose up -d` 成功（2026-11-27 23:34）。
+- 镜像：`ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+  - index digest：`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
+  - linux/amd64：`sha256:c8d1f20ebb7c3a78c574c5a98f0744165356699735576239933457860082fe3c`
+  - linux/arm64：`sha256:3932faccdbc862c201576045fdf538255d59a295de08055b0bed3a1d702baf29`
+- GHCR 包：匿名 registry token 可读取 `latest` 的 OCI index、两个架构的 manifest 与 config blob（均 200），说明包为 public；本机没有 Docker 客户端，未用无凭据 `docker pull` 复跑（GITHUB_TOKEN 无权限修改包可见性，但包当前已是 public）。
 
-## 5. 本机运行验证记录（2026-11-27 20:56–22:45）
+## 5. 运行验证记录（2026-11-27 20:56–23:35）
 
 ### 5.1 环境
 
@@ -184,15 +189,13 @@ npm test
 | healthcheck 子命令 | ✅ 退出码 0 | `leepanel-server healthcheck` |
 | Rust Web 测试 | ✅ 93 passed / 0 failed | `cargo test --locked --no-default-features --features web`（21:06） |
 
-### 5.3 仍需真实 Linux/Docker 环境的验收（未执行）
+### 5.3 仍需真实 Linux 环境的验收（未执行）
 
-1. 部署 Compose，确认 healthy；
-2. 对真实 Ubuntu/Debian 主机验证 SSH 密码/私钥登录与终端窗口尺寸；
-3. 文件管理：100 MB 大文件分块上传/断点续传、下载 SHA-256、压缩/解压、复制/移动、chmod 实际权限位；
-4. LNMP、站点、SSL、数据库、Redis、Docker、监控、防火墙、BBR、apt 等业务模块的真实命令执行；
-5. 重启容器，确认 `/data` 卷中的配置仍在；
-6. 检查 `/data` 内没有明文口令/私钥；
-7. 记录 amd64/arm64 实机启动结果与 GHCR 拉取结果。
+1. 对真实 Ubuntu/Debian 主机验证 SSH 密码/私钥登录与终端窗口尺寸；
+2. 文件管理：100 MB 大文件分块上传/断点续传、下载 SHA-256、压缩/解压、复制/移动、chmod 实际权限位；
+3. LNMP、站点、SSL、数据库、Redis、Docker、监控、防火墙、BBR、apt 等业务模块的真实命令执行；
+4. 旧库明文凭据迁移样本（含迁移失败/中断路径）；
+5. 浏览器文件选择器上传/下载与批量队列的完整 UI 联调。
 
 ### 5.4 SSH / SFTP / 浏览器终端端到端验证（2026-11-27 22:15–22:45）
 
@@ -229,6 +232,29 @@ npm test
 
 说明：以上 API/WS 测试在 2026-11-27 22:15–22:35 连续复跑一次，全部 `RESULT PASSED`；浏览器 UI 测试在 22:40 左右复跑通过。测试脚本位于仓库外的 `D:\lee-tools\sshtest`，不会随仓库发布，也不含生产凭据。
 
+### 5.5 Docker / Compose / GHCR 验证（2026-11-27 23:20–23:35）
+
+环境：GitHub Actions `ubuntu-latest` runner（非本机；本机仍无 Docker）。镜像由 `build-push-action` 构建并推送，两个 smoke 工作流均按 digest 拉取同一镜像。
+
+| 检查 | Image Smoke（amd64 + arm64） | Compose Smoke（amd64） |
+|------|------------------------------|-------------------------|
+| `/healthz` | ✅ 两架构均 200 | ✅ healthy |
+| 静态首页 | ✅ 含 `id="root"` | ✅ 含 `id="root"` |
+| 匿名 `/api/auth/me` | ✅ 401 | 未重复检查（镜像相同） |
+| 匿名 WebSocket 升级 | ✅ 401 | 未重复检查 |
+| 管理员登录 | ✅ 200，拿到 CSRF | ✅ 200，拿到 CSRF |
+| 保存配置 | ✅ `config_save` 200 | ✅ `config_save` 200 |
+| 非 root | ✅ UID 10001 | ✅ UID 10001 |
+| `/data` / `master.key` | ✅ 0700 / 0600 | ✅ 0700 / 0600 |
+| Docker Socket | ✅ 容器内不存在 | ✅ 容器内不存在 |
+| 重启后管理员 | ✅ 重新登录 200 | ✅ 重新登录 200 |
+| 重启后配置 | ✅ `config_list` 仍含 `smoke-persist` | ✅ `config_list` 仍含 `compose-persist` |
+| GHCR 匿名读取 | — | ✅ index / manifest / config blob 均 200（两架构） |
+
+运行链接：Image Smoke <https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423>。
+
+说明：首次 Docker Publish 的内置 smoke 在“数据目录有文件”这一步用宿主 `ls` 检查 UID 10001 拥有的临时目录，因权限不足失败；同一日志中 health、登录、Cookie、CSRF、非 root 等产品检查均已通过。修正测试脚本后，独立 Image Smoke/Compose Smoke 全部通过。该失败是测试脚本缺陷，不是镜像启动缺陷；保留记录以说明修复过程。
+
 ## 6. 已知限制（截至本报告）
 
 - 原版 `PhpPanel`、`NginxPanel` 未接线；
@@ -243,7 +269,11 @@ npm test
 - 旧库凭据迁移失败/残留明文时服务端已改为拒绝启动（fail-closed）；旧库迁移样本尚未实测；
 - SSH/SFTP 端到端测试使用本机 `ssh2` 测试服务器，远端 shell 是模拟解释器；真实 Ubuntu/Debian 上的业务命令、压缩/解压/复制/移动、chmod 权限位仍未验证；
 - 浏览器文件选择器上传/下载的真实交互未用 UI 完整走通（HTTP 分块接口已单独验证）；
-- 本机无 Docker，无法本地构建镜像或做容器端到端验证；前端测试/构建、Rust Web 测试、本机服务端与 SSH/SFTP/终端运行验证已通过；
+- 本机无 Docker；镜像构建、双架构启动、Compose 与持久化验证均在 GitHub Actions runner 上完成，未在本机 Docker 上重复；
+- Docker/Compose 测试覆盖健康检查、认证、CSRF、非 root、文件权限、数据持久化与 GHCR 匿名读取；未覆盖真实 NAS 的 SMB/NFS 挂载、反向代理 TLS、升级回滚演练；
+- `LEEPANEL_TRUST_PROXY=true` 时服务端取 `X-Forwarded-For` 的第一个值；反向代理必须覆盖而不是追加该头（部署文档示例已改为 `$remote_addr`），否则登录限速可被伪造 IP 绕过；
+- 旧库明文迁移失败/中断时，`/tmp` 下的迁移快照清理路径尚未实测；容器内仅 UID 10001 可读；
+- 浏览器上传的私钥在连接时会解密到容器内 `/tmp/leepanel-keys/`（模式 0600）供 russh 读取，进程关闭/重启时清理，但 SSH 会话断开时不会立即删除；这是已知加固项，未在本期整改；
 - 本机 Windows GNU 工具链无法完成 desktop feature 的 `cargo check`（`tauri-build` 资源步骤报 os error 3）；桌面前端 `npm run build` 已通过，桌面 Rust 端未在本机编译验证，桌面代码与配置均保留；
 - 上游桌面打包工作流 `.github/workflows/build.yml` 已改为仅手动触发（`workflow_dispatch`），避免本仓库的 `v*` 标签误发布桌面安装包；桌面代码与工作流本身仍保留，可手动运行。
 

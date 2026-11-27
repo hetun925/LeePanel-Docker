@@ -92,6 +92,7 @@
 
 - 只有设置 `LEEPANEL_TRUST_PROXY=true` 时才信任 `X-Forwarded-For` / `X-Forwarded-Host`；
 - 否则忽略这些头，防止伪造来源 IP / Host 绕过限速与 Origin 校验；
+- 服务端取 `X-Forwarded-For` 的第一个值；反向代理必须**覆盖**该头（Nginx 示例使用 `$remote_addr`），不能使用 `$proxy_add_x_forwarded_for` 追加客户端可控值，否则登录限速可按伪造 IP 绕过；
 - 服务端不解析 `X-Forwarded-Proto`；HTTPS 下的 Cookie Secure 由 `LEEPANEL_PUBLIC_ORIGIN` 或 `LEEPANEL_COOKIE_SECURE=true` 控制；
 - 反向代理必须覆盖而不是追加不可信的头；
 - 建议在代理层再加 IP 白名单/VPN。
@@ -187,17 +188,17 @@
 
 ## 11. 安全验收清单
 
-- [ ] 未认证访问 `/api/*` 返回 401/403
-- [ ] 未认证 WebSocket 被拒绝
-- [ ] 登录失败有限速
-- [ ] Cookie 具备 HttpOnly/SameSite，HTTPS 下 Secure
-- [ ] 错误 Origin 的状态修改请求被拒绝
-- [ ] 非 root UID 10001 运行；`cap_drop: ALL`；无 Docker Socket
-- [ ] `/data` 权限 0700；`master.key` 0600
-- [ ] 数据库与日志中搜索不到 SSH 口令/私钥/数据库密码明文
-- [ ] 凭据加密迁移成功，旧明文列已清空
-- [ ] 主机指纹变化会硬拒绝
-- [ ] 公网部署已加 HTTPS + VPN/访问控制
-- [ ] 备份包含 `master.key`，并完成过一次恢复演练
+- [x] 未认证访问 `/api/*` 返回 401/403（本机 + Image Smoke）
+- [x] 未认证 WebSocket 被拒绝（本机 401 + Image Smoke 401）
+- [x] 登录失败有限速（本机连续失败后 429；代理必须覆盖 `X-Forwarded-For`，见 §3.4）
+- [x] Cookie 具备 HttpOnly/SameSite，HTTPS 下 Secure（本机实测）
+- [x] 错误 Origin 的状态修改请求被拒绝（本机 403）
+- [x] 非 root UID 10001 运行；`cap_drop: ALL`；无 Docker Socket（Image/Compose Smoke 实测 UID 与 Socket；`cap_drop` 见 compose）
+- [x] `/data` 权限 0700；`master.key` 0600（Image/Compose Smoke 实测）
+- [x] 数据库与日志中搜索不到 SSH 口令/私钥/数据库密码明文（本机保存凭据后数据文件无明文；日志未发现）
+- [ ] 凭据加密迁移成功，旧明文列已清空（旧库样本未实测）
+- [ ] 主机指纹变化会硬拒绝（首次 TOFU 已实测；“指纹变化”未实测）
+- [ ] 公网部署已加 HTTPS + VPN/访问控制（部署要求，未在此环境验证）
+- [ ] 备份包含 `master.key`，并完成过一次恢复演练（文档已写，演练未执行）
 
 **未完成/未验证的条目必须保持未勾选，并在测试报告中如实标注。**
