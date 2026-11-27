@@ -10,6 +10,7 @@
 | 项目 | LeePanel-Docker（LeePanel 的非官方 Docker/Web 适配版） |
 | 仓库 | https://github.com/ht845259223-ship-it/LeePanel-Docker |
 | 镜像 | `ghcr.io/ht845259223-ship-it/leepanel-docker:latest` |
+| 版本标签 | 每次 main 构建同时发布 `1.0.23`、`1.0`、`1`（取自 `package.json`）；生产环境建议固定版本标签 |
 | 上游项目 | [LeePanel](https://github.com/gna1280072/LeePanel)，MIT License，Copyright (c) 2026 LeePanel |
 | 许可证 | MIT；保留上游 `LICENSE`、`NOTICE` 与第三方许可证（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)） |
 | 项目性质 | 社区非官方项目，不是原作者发布的官方版本，未获原作者背书；不修改原作者仓库 |

@@ -6,6 +6,7 @@
 >
 > 本仓库：https://github.com/ht845259223-ship-it/LeePanel-Docker
 > 镜像：`ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+> 版本标签：`1.0.23`、`1.0`、`1`（与 `package.json` 一致）；生产环境建议固定版本标签而非 `latest`。
 >
 > **状态说明**：本文件描述的是目标部署方式。Web 服务端、登录、SSH/SFTP 等功能是否已经可用，
 > 必须查看 `docs/TEST-REPORT.zh-CN.md` 的“已验证/未验证”记录。不要把“镜像构建成功”当作功能可用。
