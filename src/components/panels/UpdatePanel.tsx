@@ -7,7 +7,21 @@ import { useTranslation } from 'react-i18next'
 interface Step { text: string; status: 'pending' | 'ok' | 'fail' }
 
 export default function UpdatePanel() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
+  const versionNotes = isZh
+    ? [
+        '讨论、更新和关于页面的链接改为本项目仓库',
+        '镜像同时发布 1.0.24 / 1.0 / 1 版本标签',
+        '修复重新打开或重新登录后语言选择恢复为英文的问题',
+        '语言按钮现在直接显示当前语言',
+      ]
+    : [
+        'Discussions, Update and About links now point to this project repository',
+        'Images are published with 1.0.24 / 1.0 / 1 version tags',
+        'Fixed the selected language reverting to English after reopening or signing in again',
+        'The language button now shows the current language',
+      ]
   const [appVersion, setAppVersion] = useState('')
   const [checking, setChecking] = useState(false)
   const [message, setMessage] = useState('')
@@ -126,6 +140,28 @@ export default function UpdatePanel() {
               })()}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Version notes */}
+      <div className="settings-card" style={{ marginTop: 16 }}>
+        <div className="settings-card-body">
+          <div className="settings-row">
+            <span className="settings-label">{isZh ? '版本说明' : 'Release notes'}</span>
+            <span className="settings-value" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: 'var(--text-muted)' }}>v1.0.24</span>
+          </div>
+          <ul style={{ margin: '12px 0 0', paddingLeft: 20, fontSize: 13, lineHeight: 1.9, color: 'var(--text-muted)' }}>
+            {versionNotes.map((note) => <li key={note}>{note}</li>)}
+          </ul>
+          <div style={{ marginTop: 10, fontSize: 13 }}>
+            <a
+              href="#"
+              onClick={(e) => { e.preventDefault(); open('https://github.com/hetun925/LeePanel-Docker/blob/main/CHANGELOG.md') }}
+              style={{ color: 'var(--accent)' }}
+            >
+              {isZh ? '查看完整更新记录' : 'View full changelog'}
+            </a>
+          </div>
         </div>
       </div>
 

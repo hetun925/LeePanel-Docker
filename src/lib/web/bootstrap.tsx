@@ -5,6 +5,7 @@
 import { StrictMode, useCallback, useEffect, useState, type CSSProperties, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from '../../App'
+import { isChinesePreferred, syncLanguageFromBackend } from '../../i18n'
 import { AuthError, fetchSession, login, logout } from './auth'
 import { ensureEvents, resetEvents } from './event'
 
@@ -74,7 +75,7 @@ installInsecureOriginCompat()
 type Phase = 'loading' | 'login' | 'app'
 
 function isChinese(): boolean {
-  return (navigator.language || '').toLowerCase().startsWith('zh')
+  return isChinesePreferred()
 }
 
 function describeLoginError(error: unknown): string {
@@ -146,6 +147,7 @@ function WebGate() {
         if (cancelled) return
         if (session) {
           ensureEvents()
+          void syncLanguageFromBackend()
           setPhase('app')
         } else {
           setPhase('login')
@@ -185,6 +187,7 @@ function WebGate() {
     try {
       await login(password)
       setPassword('')
+      await syncLanguageFromBackend()
       ensureEvents()
       setPhase('app')
     } catch (err) {

@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 import { invoke } from '../sudoPrompt'
 import { open } from '@tauri-apps/plugin-dialog'
 import { useTranslation } from 'react-i18next'
+import { applyLanguage } from '../i18n'
+import { APP_LANGUAGES } from '../i18n/languages'
 import AuditLogDialog from './AuditLogDialog'
 
 interface Connection {
@@ -678,29 +680,19 @@ export default function Sidebar({ onSelect, onConnect, onNew, onCreateConnection
       <div className="sidebar-language-switcher" ref={langRef} style={{ position: 'relative' }}>
         <button
           className="lang-toggle-btn"
+          title={t('settings.language')}
           onClick={() => setLangDropdownOpen(!langDropdownOpen)}
         >
-          🌐 Language ▾
+          🌐 {APP_LANGUAGES.find(l => l.code === i18n.language)?.label || 'Language'} ▾
         </button>
         {langDropdownOpen && (
           <div className="lang-dropdown">
-            {[
-              { code: 'en', label: 'English' },
-              { code: 'zh-CN', label: '简体中文' },
-              { code: 'zh-TW', label: '繁體中文' },
-              { code: 'ja', label: '日本語' },
-              { code: 'fr', label: 'Français' },
-              { code: 'de', label: 'Deutsch' },
-              { code: 'ru', label: 'Русский' },
-              { code: 'ar', label: 'العربية' },
-              { code: 'pt', label: 'Português' },
-              { code: 'ko', label: '한국어' },
-            ].map(l => (
+            {APP_LANGUAGES.map(l => (
               <div
                 key={l.code}
                 className={`lang-dropdown-item${i18n.language === l.code ? ' active' : ''}`}
                 onClick={() => {
-                  i18n.changeLanguage(l.code)
+                  applyLanguage(l.code)
                   invoke('ui_state_set', { key: 'language', value: l.code }).catch(() => {})
                   setLangDropdownOpen(false)
                 }}
