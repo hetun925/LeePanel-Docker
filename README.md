@@ -69,6 +69,7 @@ docker compose up -d
 ```
 
 Open `http://NAS_IP:18090`. Image: `ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+(versioned tags such as `1.0.23`, `1.0`, `1` are published from `package.json`; pin one for production)
 
 Documentation: [Delivery overview](docs/DELIVERY.zh-CN.md) · [Deployment](docs/DEPLOY.zh-CN.md) ·
 [fnOS NAS guide](docs/NAS-FNOS.zh-CN.md) · [Update / backup / restore](docs/UPDATE-BACKUP.zh-CN.md) ·
