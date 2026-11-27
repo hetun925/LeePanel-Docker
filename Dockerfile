@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1.7
 # LeePanel-Docker: unofficial Docker/Web port of LeePanel.
 # Stage 1: build the React frontend.
+# Global build args must be declared before the first FROM.
 ARG NODE_VERSION=24
+ARG RUST_VERSION=1
 FROM node:${NODE_VERSION}-bookworm-slim AS frontend
 
 ENV CI=true
@@ -18,7 +20,6 @@ RUN npm run build:web
 
 
 # Stage 2: build the headless Rust server (no Tauri/GTK/WebKit).
-ARG RUST_VERSION=1
 FROM rust:${RUST_VERSION}-bookworm AS rust-builder
 
 WORKDIR /build
