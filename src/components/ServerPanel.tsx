@@ -122,7 +122,9 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
     if (activeSection === 'terminal' && cdHereRef.current) {
       const path = cdHereRef.current
       cdHereRef.current = null
-      setTimeout(() => termRef?.current?.sendCommand(`cd '${path}'`), 200)
+      // Escape single quotes for POSIX shells: ' -> '\'' (close, escaped, reopen).
+      const quoted = path.replace(/'/g, "'\\''")
+      setTimeout(() => termRef?.current?.sendCommand(`cd '${quoted}'`), 200)
     }
   }, [activeSection]) // eslint-disable-line
 

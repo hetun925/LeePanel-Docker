@@ -2,7 +2,7 @@ use crate::ssh::{SshSession, SshCache};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use russh_keys::key::{KeyPair, SignatureHash};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use crate::runtime::{AppHandle, Emitter};
 
 // ===== Data Structures =====
 
@@ -9224,6 +9224,32 @@ pub async fn import_database_from_file(
 }
 
 /// Import database from uploaded raw bytes (supports .sql, .tar.gz, .zip)
+/// Browser-provided file names land in remote shell commands. Keep only a
+/// conservative basename so `../`, quotes, spaces or `;` cannot inject.
+fn sanitize_import_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let mut cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.len() > 120 {
+        cleaned.truncate(120);
+    }
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        cleaned = format!("import_{}", cleaned.trim_start_matches('.'));
+    }
+    if cleaned.is_empty() {
+        cleaned = "import.sql".into();
+    }
+    cleaned
+}
+
 pub async fn import_database_from_file_bytes(
     session: &SshSession,
     _cache: &SshCache,
@@ -9242,6 +9268,8 @@ pub async fn import_database_from_file_bytes(
     if db_user.is_empty() || db_password.is_empty() {
         return Err("数据库账号或密码为空，请先在本地保存密码".to_string());
     }
+
+    let file_name = sanitize_import_file_name(file_name);
 
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

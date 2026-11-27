@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use russh::client::{self, Handler};
 use russh::ChannelMsg;
-use tauri::{AppHandle, Emitter, Manager};
+use crate::runtime::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::db::KnownHostsManager;
@@ -335,6 +335,26 @@ impl SshManager {
 
     pub fn remove_session(&self, session_id: &str) -> Option<SshSession> {
         self.sessions.write().unwrap().remove(session_id)
+    }
+
+    /// Close every active SSH session. Used on graceful Web server shutdown so
+    /// the container does not leave half-open shell channels on the targets.
+    pub async fn shutdown_all(&self) {
+        let sessions: Vec<SshSession> = {
+            let mut guard = self.sessions.write().unwrap();
+            guard.drain().map(|(_, session)| session).collect()
+        };
+        let count = sessions.len();
+        for session in sessions {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                session_disconnect(&session),
+            )
+            .await;
+        }
+        if count > 0 {
+            log::info!("Closed {} SSH session(s) on shutdown", count);
+        }
     }
 
     // Network operations — no lock required
@@ -1076,11 +1096,11 @@ impl SshManager {
             })
             .collect();
 
-        let safe_output = output.replace('\'', "'\\' '");
-        let safe_parent = parent_dir.replace('\'', "'\\' '");
+        let safe_output = output.replace('\'', "'\\''");
+        let safe_parent = parent_dir.replace('\'', "'\\''");
         let safe_names: Vec<String> = rel_names
             .iter()
-            .map(|n| format!("'{}'", n.replace('\'', "'\\' '")))
+            .map(|n| format!("'{}'", n.replace('\'', "'\\''")))
             .collect();
         let names_str = safe_names.join(" ");
 
@@ -1906,6 +1926,7 @@ pub async fn session_stream_file_to_local(session: &SshSession, remote_path: &st
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 pub async fn session_download_to_local(session: &SshSession, remote_path: &str, file_name: &str, app_handle: &AppHandle, session_id: &str) -> Result<String, String> {
     let temp_dir = std::env::temp_dir().join("leepanel-preview");
     std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Failed to create temp dir: {}", e))?;

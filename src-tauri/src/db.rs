@@ -2,8 +2,18 @@ pub use rusqlite::Connection as SqliteConn;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Get the SQLite data directory: <config_dir>/leepanel
+/// Get the SQLite data directory.
+///
+/// Web/Docker: `/data` (or `LEEPANEL_DATA_DIR`), persisted on a volume.
+/// Desktop: `<config_dir>/leepanel` (original behavior).
 pub fn db_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("LEEPANEL_DATA_DIR") {
+        if !dir.trim().is_empty() {
+            let path = PathBuf::from(dir);
+            std::fs::create_dir_all(&path).ok();
+            return path;
+        }
+    }
     let mut path = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     path.push("leepanel");
     std::fs::create_dir_all(&path).ok();
@@ -360,8 +370,9 @@ pub fn migrate_credentials(db: &Mutex<SqliteConn>) -> Result<usize, String> {
 
     let conn = db.lock().unwrap();
 
-    // 幂等：已成功迁移或正在 unavailable 状态（避免每启动都全表扫描；unavailable 也跳过，
-    // 由"钥匙串恢复"场景手动重试——见下）
+    // 幂等：已成功迁移直接跳过。桌面版钥匙串不可用时记录 unavailable 后跳过
+    // （避免每次启动全表扫描）；Web 版使用加密保险库，钥匙串状态无关，必须
+    // 重新尝试迁移，否则从桌面搬来的数据库会永远卡在 unavailable 而拒绝启动。
     let state: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'credential_migration'",
@@ -369,7 +380,9 @@ pub fn migrate_credentials(db: &Mutex<SqliteConn>) -> Result<usize, String> {
             |r| r.get(0),
         )
         .ok();
-    if state.as_deref() == Some("done") || state.as_deref() == Some("unavailable") {
+    let terminal_state = state.as_deref() == Some("done")
+        || (cfg!(feature = "desktop") && state.as_deref() == Some("unavailable"));
+    if terminal_state {
         return Ok(0);
     }
 
@@ -404,9 +417,22 @@ pub fn migrate_credentials(db: &Mutex<SqliteConn>) -> Result<usize, String> {
         return Ok(0);
     }
 
-    // 有明文待迁移 → 先备份 DB（WAL 模式已开启，复制文件安全）
-    let bak = db_path().with_extension("db.bak");
-    std::fs::copy(db_path(), &bak).map_err(|e| format!("Failed to back up database: {}", e))?;
+    // 有明文待迁移 → 先做一致性快照（VACUUM INTO 比直接拷贝更安全，包含 WAL 内容）。
+    // Web 版把快照放在临时目录并设置 0600，迁移成功后立即删除，避免明文凭据
+    // 随 data.db.bak 长期留在 /data 卷上。
+    let bak = if cfg!(feature = "web") {
+        std::env::temp_dir().join("leepanel-credential-migration.db.bak")
+    } else {
+        db_path().with_extension("db.bak")
+    };
+    let _ = std::fs::remove_file(&bak);
+    conn.execute("VACUUM INTO ?1", params![bak.to_string_lossy().to_string()])
+        .map_err(|e| format!("Failed to back up database: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600));
+    }
 
     let mut migrated = 0usize;
     for (id, pw, pp) in rows {
@@ -437,6 +463,70 @@ pub fn migrate_credentials(db: &Mutex<SqliteConn>) -> Result<usize, String> {
         params![migrated as i64],
     )
     .map_err(|e| format!("Failed to record migration count: {}", e))?;
+    // Web：迁移成功后删除含明文的快照。
+    #[cfg(feature = "web")]
+    {
+        let _ = std::fs::remove_file(&bak);
+    }
+    Ok(migrated)
+}
+
+/// Web 版：把 `db_credentials.password` 中仍然明文的数据库密码加密到 vault。
+/// 使用独立的迁移标记，避免被 `credential_migration=done` 跳过。
+#[cfg(feature = "web")]
+pub fn migrate_db_credentials(db: &Mutex<SqliteConn>) -> Result<usize, String> {
+    use crate::credentials::{self, CredKind};
+    use rusqlite::params;
+
+    let conn = db.lock().unwrap();
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'db_credential_migration'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    if state.as_deref() == Some("done") {
+        return Ok(0);
+    }
+    if !credentials::store_available() {
+        return Ok(0);
+    }
+
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT server_host, db_name, password FROM db_credentials WHERE password != ''")
+            .map_err(|e| format!("Failed to scan database credentials: {}", e))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| format!("Failed to scan database credentials: {}", e))?
+            .filter_map(|row| row.ok())
+            .collect();
+        rows
+    };
+
+    let mut migrated = 0usize;
+    for (host, db_name, password) in rows {
+        if password.starts_with("vault:") {
+            continue;
+        }
+        credentials::store_set(
+            &db_credential_id(&host, &db_name),
+            CredKind::DbPassword,
+            &password,
+        )?;
+        conn.execute(
+            "UPDATE db_credentials SET password = 'vault:' WHERE server_host = ?1 AND db_name = ?2",
+            params![host, db_name],
+        )
+        .map_err(|e| format!("Failed to clear migrated database password: {}", e))?;
+        migrated += 1;
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('db_credential_migration', 'done')",
+        [],
+    )
+    .map_err(|e| format!("Failed to record database migration state: {}", e))?;
     Ok(migrated)
 }
 
@@ -544,6 +634,61 @@ pub struct DbCredential {
     pub allowed_ip: String,
 }
 
+/// Stable vault identifier for a saved database password.
+pub(crate) fn db_credential_id(server_host: &str, db_name: &str) -> String {
+    format!("db:{}:{}", server_host, db_name)
+}
+
+/// Store a database password. In the Web build it is encrypted in the vault and
+/// the SQLite column only keeps the `vault:` marker.
+fn store_db_password(server_host: &str, db_name: &str, password: &str) -> Result<String, String> {
+    #[cfg(feature = "web")]
+    {
+        use crate::credentials::{self, CredKind};
+        if credentials::store_available() {
+            let id = db_credential_id(server_host, db_name);
+            if password.is_empty() {
+                let _ = credentials::store_delete_single(&id, CredKind::DbPassword);
+            } else {
+                credentials::store_set(&id, CredKind::DbPassword, password)?;
+            }
+            return Ok("vault:".to_string());
+        }
+    }
+    let _ = (server_host, db_name);
+    Ok(password.to_string())
+}
+
+fn load_db_password(server_host: &str, db_name: &str, raw: String) -> String {
+    #[cfg(feature = "web")]
+    {
+        use crate::credentials::{self, CredKind};
+        if raw == "vault:" {
+            return credentials::store_get(
+                &db_credential_id(server_host, db_name),
+                CredKind::DbPassword,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        }
+    }
+    let _ = (server_host, db_name);
+    raw
+}
+
+fn forget_db_password(server_host: &str, db_name: &str) {
+    #[cfg(feature = "web")]
+    {
+        use crate::credentials::{self, CredKind};
+        let _ = credentials::store_delete_single(
+            &db_credential_id(server_host, db_name),
+            CredKind::DbPassword,
+        );
+    }
+    let _ = (server_host, db_name);
+}
+
 pub struct DbCredentialsManager;
 
 impl DbCredentialsManager {
@@ -557,9 +702,10 @@ impl DbCredentialsManager {
         access_type: &str,
         allowed_ip: &str,
     ) -> Result<(), String> {
+        let stored = store_db_password(server_host, db_name, password)?;
         conn.execute(
             "INSERT OR REPLACE INTO db_credentials (server_host, db_name, db_user, password, access_type, allowed_ip) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![server_host, db_name, db_user, password, access_type, allowed_ip],
+            rusqlite::params![server_host, db_name, db_user, stored, access_type, allowed_ip],
         ).map_err(|e| format!("Failed to save db credentials: {}", e))?;
         Ok(())
     }
@@ -578,7 +724,10 @@ impl DbCredentialsManager {
                     allowed_ip: row.get(4)?,
                 })
             },
-        ).ok()
+        ).ok().map(|mut credential| {
+            credential.password = load_db_password(server_host, db_name, credential.password);
+            credential
+        })
     }
 
     /// List all credentials for a server
@@ -586,7 +735,7 @@ impl DbCredentialsManager {
         let mut stmt = conn.prepare(
             "SELECT db_name, db_user, password, access_type, allowed_ip FROM db_credentials WHERE server_host = ?1"
         ).unwrap();
-        stmt.query_map([server_host], |row| {
+        let mut rows: Vec<DbCredential> = stmt.query_map([server_host], |row| {
             Ok(DbCredential {
                 db_name: row.get(0)?,
                 db_user: row.get::<_, String>(1).unwrap_or_default(),
@@ -596,7 +745,15 @@ impl DbCredentialsManager {
             })
         }).unwrap()
         .filter_map(|r| r.ok())
-        .collect()
+        .collect();
+        for credential in &mut rows {
+            credential.password = load_db_password(
+                server_host,
+                &credential.db_name,
+                std::mem::take(&mut credential.password),
+            );
+        }
+        rows
     }
 
     /// Delete credentials for a database
@@ -605,6 +762,7 @@ impl DbCredentialsManager {
             "DELETE FROM db_credentials WHERE server_host = ?1 AND db_name = ?2",
             rusqlite::params![server_host, db_name],
         ).map_err(|e| format!("Failed to delete db credentials: {}", e))?;
+        forget_db_password(server_host, db_name);
         Ok(())
     }
 
@@ -617,16 +775,17 @@ impl DbCredentialsManager {
             |row| row.get::<_, i64>(0),
         ).unwrap_or(0) > 0;
 
+        let stored = store_db_password(server_host, db_name, password)?;
         if exists {
             conn.execute(
                 "UPDATE db_credentials SET password = ?3 WHERE server_host = ?1 AND db_name = ?2",
-                rusqlite::params![server_host, db_name, password],
+                rusqlite::params![server_host, db_name, stored],
             ).map_err(|e| format!("Failed to update password: {}", e))?;
         } else if !password.is_empty() {
             // Create new record with defaults if password is not empty
             conn.execute(
                 "INSERT INTO db_credentials (server_host, db_name, db_user, password, access_type, allowed_ip) VALUES (?1, ?2, ?2, ?3, 'local', '')",
-                rusqlite::params![server_host, db_name, password],
+                rusqlite::params![server_host, db_name, stored],
             ).map_err(|e| format!("Failed to insert password: {}", e))?;
         }
         Ok(())
@@ -646,6 +805,7 @@ impl DbCredentialsManager {
                 rusqlite::params![server_host, db_name],
             ).map_err(|e| format!("Failed to clear password: {}", e))?;
         }
+        forget_db_password(server_host, db_name);
         Ok(())
     }
 }

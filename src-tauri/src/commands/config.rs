@@ -1,7 +1,7 @@
 use crate::{DbPool, config::{ConfigManager, Connection, Settings, SettingsManager, Favorite, FavoritesManager}, credentials::{self, CredKind}};
 
 // ponytail: clear proxy env vars on demand so updater can retry without proxy
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn clear_proxy_env() {
     for var in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
         std::env::remove_var(var);
@@ -10,14 +10,14 @@ pub fn clear_proxy_env() {
 
 // ===== Config Commands =====
 
-#[tauri::command]
-pub fn config_list(db: tauri::State<'_, DbPool>) -> Vec<Connection> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn config_list(db: crate::runtime::State<'_, DbPool>) -> Vec<Connection> {
     let conn = db.lock().unwrap();
     ConfigManager::list(&conn)
 }
 
-#[tauri::command]
-pub fn config_save(db: tauri::State<'_, DbPool>, connection: Connection) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn config_save(db: crate::runtime::State<'_, DbPool>, connection: Connection) -> Result<(), String> {
     // 防御：id 为空/空白时后端生成唯一主键（避免前端同毫秒 Date.now() 碰撞导致
     // 多个连接共用同一 configId、会话互相覆盖；正常路径前端已用 crypto.randomUUID()）
     let mut connection = connection;
@@ -78,15 +78,15 @@ pub fn config_save(db: tauri::State<'_, DbPool>, connection: Connection) -> Resu
     ConfigManager::save(&conn, &db_conn)
 }
 
-#[tauri::command]
-pub fn config_delete(db: tauri::State<'_, DbPool>, id: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn config_delete(db: crate::runtime::State<'_, DbPool>, id: &str) -> Result<(), String> {
     let conn = db.lock().unwrap();
     ConfigManager::delete(&conn, id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn config_save_credentials(
-    db: tauri::State<'_, DbPool>,
+    db: crate::runtime::State<'_, DbPool>,
     id: String,
     username: String,
     auth_type: String,
@@ -113,34 +113,34 @@ pub fn config_save_credentials(
 
 // ===== Settings Commands =====
 
-#[tauri::command]
-pub fn settings_load(db: tauri::State<'_, DbPool>) -> Settings {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn settings_load(db: crate::runtime::State<'_, DbPool>) -> Settings {
     let conn = db.lock().unwrap();
     SettingsManager::load(&conn)
 }
 
-#[tauri::command]
-pub fn settings_save(db: tauri::State<'_, DbPool>, settings: Settings) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn settings_save(db: crate::runtime::State<'_, DbPool>, settings: Settings) -> Result<(), String> {
     let conn = db.lock().unwrap();
     SettingsManager::save(&conn, &settings)
 }
 
 // ===== Favorites Commands =====
 
-#[tauri::command]
-pub fn favorites_list(db: tauri::State<'_, DbPool>) -> Vec<Favorite> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn favorites_list(db: crate::runtime::State<'_, DbPool>) -> Vec<Favorite> {
     let conn = db.lock().unwrap();
     FavoritesManager::list(&conn)
 }
 
-#[tauri::command]
-pub fn favorites_add(db: tauri::State<'_, DbPool>, favorite: Favorite) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn favorites_add(db: crate::runtime::State<'_, DbPool>, favorite: Favorite) -> Result<(), String> {
     let conn = db.lock().unwrap();
     FavoritesManager::add(&conn, &favorite)
 }
 
-#[tauri::command]
-pub fn favorites_remove(db: tauri::State<'_, DbPool>, path: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn favorites_remove(db: crate::runtime::State<'_, DbPool>, path: &str) -> Result<(), String> {
     let conn = db.lock().unwrap();
     FavoritesManager::remove(&conn, path)
 }
@@ -148,23 +148,23 @@ pub fn favorites_remove(db: tauri::State<'_, DbPool>, path: &str) -> Result<(), 
 // ===== Known Hosts Commands (SSH server identity, TOFU) =====
 
 /// List all trusted SSH host keys (fingerprint store).
-#[tauri::command]
-pub fn known_hosts_list(db: tauri::State<'_, DbPool>) -> Vec<crate::db::KnownHost> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn known_hosts_list(db: crate::runtime::State<'_, DbPool>) -> Vec<crate::db::KnownHost> {
     let conn = db.lock().unwrap();
     crate::db::KnownHostsManager::list(&conn)
 }
 
 /// Delete a trusted SSH host key (used after a legitimate server key rotation).
-#[tauri::command]
-pub fn known_hosts_delete(db: tauri::State<'_, DbPool>, host: String, key_type: String) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn known_hosts_delete(db: crate::runtime::State<'_, DbPool>, host: String, key_type: String) -> Result<(), String> {
     let conn = db.lock().unwrap();
     crate::db::KnownHostsManager::delete(&conn, &host, &key_type)
 }
 
 /// Manually add a pre-trusted host fingerprint (e.g. obtained out-of-band from a
 /// cloud console / administrator). The fingerprint may include a "SHA256:" prefix.
-#[tauri::command]
-pub fn known_hosts_add(db: tauri::State<'_, DbPool>, host: String, key_type: String, fingerprint: String) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn known_hosts_add(db: crate::runtime::State<'_, DbPool>, host: String, key_type: String, fingerprint: String) -> Result<(), String> {
     let host = host.trim();
     let key_type = key_type.trim();
     if host.is_empty() { return Err("Host is required".to_string()); }
@@ -184,8 +184,8 @@ pub fn known_hosts_add(db: tauri::State<'_, DbPool>, host: String, key_type: Str
 /// Parses standard entries (`host keytype base64blob`), including `[host]:port` forms and
 /// comma-separated aliases; skips hashed hosts, wildcards and @-tagged lines.
 /// Existing entries in the app store are never overwritten. Returns the number imported.
-#[tauri::command]
-pub fn known_hosts_import_from_ssh(db: tauri::State<'_, DbPool>) -> Result<u32, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn known_hosts_import_from_ssh(db: crate::runtime::State<'_, DbPool>) -> Result<u32, String> {
     use crate::db::KnownHostsManager;
 
     let home = dirs::home_dir().ok_or_else(|| "Cannot determine home directory".to_string())?;
@@ -312,13 +312,14 @@ mod tests {
 // ===== Data Directory Commands =====
 
 /// Get the local SQLite data directory (stores connections, settings, cache, etc.)
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn get_data_dir() -> String {
     crate::db::db_dir().to_string_lossy().to_string()
 }
 
 /// Open the local SQLite data directory in the system file explorer
-#[tauri::command]
+#[cfg(feature = "desktop")]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn open_data_dir() -> Result<(), String> {
     let dir = crate::db::db_dir();
     open::that(&dir).map_err(|e| format!("Failed to open directory: {}", e))

@@ -12,6 +12,41 @@ rust-version = "1.77.2"
 name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "leepanel-server"
+path = "src/bin/leepanel-server.rs"
+required-features = ["web"]
+
+[features]
+default = ["desktop"]
+# 桌面 Tauri 版本（原版行为，保持可编译）
+desktop = [
+    "dep:tauri",
+    "dep:tauri-plugin-log",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-fs",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-shell",
+    "dep:tauri-plugin-process",
+    "dep:keyring",
+    "dep:open",
+]
+# 无头 Web/Docker 版本（不链接 Tauri/GTK/WebView）
+web = [
+    "dep:axum",
+    "dep:tower-http",
+    "dep:http-body-util",
+    "dep:futures-util",
+    "dep:tokio-stream",
+    "dep:argon2",
+    "dep:chacha20poly1305",
+    "dep:rand",
+    "dep:sha2",
+    "dep:hex",
+    "dep:subtle",
+    "dep:env_logger",
+]
+
 [build-dependencies]
 tauri-build = { version = "2.6.2", features = [] }
 
@@ -19,34 +54,48 @@ tauri-build = { version = "2.6.2", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.11.2", features = [] }
-tauri-plugin-log = "2"
+tauri = { version = "2.11.2", features = [], optional = true }
+tauri-plugin-log = { version = "2", optional = true }
 russh = "0.45"
 russh-keys = "0.45"
 russh-sftp = "2"
 base64 = "0.22"
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt", "macros", "sync", "time", "io-util"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "io-util", "net", "signal", "fs"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "5"
-open = "5"
-tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
+open = { version = "5", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-fs = { version = "2", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
-tauri-plugin-updater = "2"
-tauri-plugin-shell = "2"
-tauri-plugin-process = "2"
-keyring = "3"
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-shell = { version = "2", optional = true }
+tauri-plugin-process = { version = "2", optional = true }
+keyring = { version = "3", optional = true }
 # keyring 3.6.3 传递依赖 zeroize 1.9.0 要求 zeroize_derive ^1.5（crates.io 无此版本），
 # pin 到 1.8.x 规避解析失败
 zeroize = "=1.8.1"
 
+# ===== Web 服务端（feature = web）=====
+axum = { version = "0.8", optional = true, features = ["ws", "json", "tokio", "http1"] }
+tower-http = { version = "0.6", optional = true, features = ["fs", "compression-gzip", "set-header"] }
+http-body-util = { version = "0.1", optional = true }
+futures-util = { version = "0.3", optional = true }
+tokio-stream = { version = "0.1", optional = true, features = ["sync"] }
+argon2 = { version = "0.5", optional = true, features = ["std"] }
+chacha20poly1305 = { version = "0.10", optional = true, features = ["std"] }
+rand = { version = "0.8", optional = true }
+sha2 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
+subtle = { version = "2", optional = true }
+env_logger = { version = "0.11", optional = true }
+
 # keyring 3.x 必须显式启用平台 backend feature，否则静默回退到 mock store（不持久化！）
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = ["windows-native"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"] }
+keyring = { version = "3", features = ["apple-native"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service"] }
+keyring = { version = "3", features = ["sync-secret-service"], optional = true }

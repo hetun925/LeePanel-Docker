@@ -711,6 +711,15 @@ export default function Sidebar({ onSelect, onConnect, onNew, onCreateConnection
           </div>
         )}
       </div>
+      {import.meta.env.MODE === 'web' && (
+        <button
+          className="lang-toggle-btn"
+          style={{ marginTop: 8 }}
+          onClick={() => { window.__leepanelLogout?.() }}
+        >
+          ⎋ 退出登录 / Logout
+        </button>
+      )}
     </div>
   )
 }

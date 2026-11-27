@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
-use tauri::State;
+use crate::runtime::State;
 
 use crate::db::{SavedTunnel, TunnelStore};
 use crate::ssh::{SshManager, SshSession};
@@ -43,12 +43,12 @@ fn parse_tunnel_type(s: &str) -> Result<TunnelType, String> {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_create(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
-    app: tauri::AppHandle,
+    app: crate::runtime::AppHandle,
     session_id: String,
     tunnel_type: String,
     local_host: String,
@@ -105,7 +105,7 @@ pub async fn tunnel_create(
     Ok(tunnel_id)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_close(
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
@@ -131,7 +131,7 @@ pub async fn tunnel_close(
     result
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_close_batch(
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
@@ -160,7 +160,7 @@ pub async fn tunnel_close_batch(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_delete(
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
@@ -186,7 +186,7 @@ pub async fn tunnel_delete(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_delete_batch(
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
@@ -215,12 +215,12 @@ pub async fn tunnel_delete_batch(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_restore(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
-    app: tauri::AppHandle,
+    app: crate::runtime::AppHandle,
     session_id: String,
     tunnel_id: String,
 ) -> Result<(), String> {
@@ -265,12 +265,12 @@ pub async fn tunnel_restore(
     result.map(|_| ())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_restore_batch(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,
-    app: tauri::AppHandle,
+    app: crate::runtime::AppHandle,
     session_id: String,
     ids: Vec<String>,
 ) -> Result<(), String> {
@@ -306,7 +306,7 @@ pub async fn tunnel_restore_batch(
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_list(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
@@ -356,7 +356,7 @@ pub async fn tunnel_list(
     serde_json::to_string(&result).map_err(|e| format!("JSON error: {}", e))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_get(
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     tunnel_id: String,
@@ -370,7 +370,7 @@ pub async fn tunnel_get(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tunnel_update_note(
     tunnel_mgr: State<'_, Arc<AsyncMutex<TunnelManager>>>,
     db: State<'_, DbPool>,

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tauri::Emitter;
+use crate::runtime::Emitter;
 use tokio::sync::Mutex as AsyncMutex;
 use crate::ssh::{self, SshManager};
 use crate::server;
@@ -8,9 +8,9 @@ use crate::HostKeyPending;
 
 /// Resolve a pending first-contact host-key confirmation from the SSH handshake.
 /// The frontend shows the fingerprint dialog and calls this with `trusted`.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_confirm_host_key(
-    pending: tauri::State<'_, HostKeyPending>,
+    pending: crate::runtime::State<'_, HostKeyPending>,
     session_id: String,
     trusted: bool,
 ) -> Result<(), String> {
@@ -24,10 +24,10 @@ pub async fn ssh_confirm_host_key(
         .map_err(|_| "Host key confirmation channel closed".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_connect(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    app: tauri::AppHandle,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    app: crate::runtime::AppHandle,
     config: serde_json::Value,
 ) -> Result<String, String> {
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -73,9 +73,9 @@ pub async fn ssh_connect(
 
 /// 动态 2FA（v10）：认证中服务器要求验证码时，前端弹窗输入后调用本命令回传。
 /// 会话级 pending 由 do_connect 认证流程注册（TfaCodePending，同 host key TOFU 模式）。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_submit_tfa_code(
-    pending: tauri::State<'_, crate::TfaCodePending>,
+    pending: crate::runtime::State<'_, crate::TfaCodePending>,
     session_id: String,
     code: String,
 ) -> Result<(), String> {
@@ -91,9 +91,9 @@ pub async fn ssh_submit_tfa_code(
 
 /// 动态 2FA（v10）：用户在前端弹窗主动取消（点 × / 取消）时调用，
 /// drop pending sender 使 oneshot 立即返回 RecvError，请求方认证流程立即失败（不再等 120s 超时）。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_cancel_tfa_code(
-    pending: tauri::State<'_, crate::TfaCodePending>,
+    pending: crate::runtime::State<'_, crate::TfaCodePending>,
     session_id: String,
 ) -> Result<(), String> {
     if pending.lock().unwrap().remove(&session_id).is_none() {
@@ -104,9 +104,9 @@ pub async fn ssh_cancel_tfa_code(
 
 /// 权限模型 v8：设置会话级 sudo 密码（ask 模式弹窗输入后调用）。
 /// `remember=true` 时同时写入系统钥匙串（需 config_id）。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_set_sudo_password(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: String,
     password: String,
     config_id: Option<String>,
@@ -117,14 +117,14 @@ pub async fn ssh_set_sudo_password(
 }
 
 /// 权限模型 v8：生成 `/etc/sudoers.d/leepanel` 白名单配置文本（用户粘贴到服务器部署）。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub fn ssh_generate_sudoers(username: String) -> String {
     crate::permissions::sudoers_config(&username)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_input(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     data: &str,
 ) -> Result<(), String> {
@@ -135,9 +135,9 @@ pub async fn ssh_input(
     _session.input_tx.send(data.as_bytes().to_vec()).await.map_err(|_| "Failed to send input".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_resize(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     cols: u32,
     rows: u32,
@@ -148,10 +148,10 @@ pub async fn ssh_resize(
     _session.resize_tx.send((cols, rows)).await.map_err(|_| "Failed to send resize".to_string())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_disconnect(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    tunnel_mgr: tauri::State<'_, Arc<AsyncMutex<TunnelManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    tunnel_mgr: crate::runtime::State<'_, Arc<AsyncMutex<TunnelManager>>>,
     session_id: &str,
 ) -> Result<(), String> {
     // ponytail: timeout on lock acquisition — if another op holds the lock for 3s, force disconnect locally
@@ -177,110 +177,110 @@ pub async fn ssh_disconnect(
     }
 }
 
-#[tauri::command]
-pub async fn ssh_get_cwd(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_get_cwd(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_open_channel_and_exec(&session, "pwd", 5).await
 }
 
-#[tauri::command]
-pub async fn ssh_list_dir(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_list_dir(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_list_dir(&session, path).await
 }
 
-#[tauri::command]
-pub async fn ssh_stat_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<serde_json::Value, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_stat_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<serde_json::Value, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_stat_file(&session, path).await
 }
 
-#[tauri::command]
-pub async fn ssh_read_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_read_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_read_file(&session, path).await
 }
 
-#[tauri::command]
-pub async fn ssh_write_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str, content: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_write_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str, content: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_write_file(&session, path, content).await
 }
 
-#[tauri::command]
-pub async fn ssh_delete_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str, is_dir: bool) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_delete_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str, is_dir: bool) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_delete_file(&session, path, is_dir).await
 }
 
-#[tauri::command]
-pub async fn ssh_delete_files_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, paths: Vec<String>, is_dir: bool) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_delete_files_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, paths: Vec<String>, is_dir: bool) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_delete_files_batch(&session, &paths, is_dir).await
 }
 
-#[tauri::command]
-pub async fn ssh_create_dir(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_create_dir(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_create_dir(&session, path).await
 }
 
-#[tauri::command]
-pub async fn ssh_rename_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, old_path: &str, new_path: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_rename_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, old_path: &str, new_path: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_rename_file(&session, old_path, new_path).await
 }
 
-#[tauri::command]
-pub async fn ssh_rename_files_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, renames: Vec<(String, String)>) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_rename_files_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, renames: Vec<(String, String)>) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_rename_files_batch(&session, &renames).await
 }
 
-#[tauri::command]
-pub async fn ssh_copy_files_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, sources: Vec<String>, dest_dir: &str, is_move: bool) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_copy_files_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, sources: Vec<String>, dest_dir: &str, is_move: bool) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_copy_files_batch(&session, &sources, dest_dir, is_move).await
 }
 
-#[tauri::command]
-pub async fn ssh_set_permissions_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, paths: Vec<String>, mode: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_set_permissions_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, paths: Vec<String>, mode: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_set_permissions_batch(&session, &paths, mode).await
 }
 
-#[tauri::command]
-pub async fn ssh_copy_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, src: &str, dst: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_copy_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, src: &str, dst: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_copy_file(&session, session_id, src, dst, &app).await
 }
 
-#[tauri::command]
-pub async fn ssh_copy_dir(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, src: &str, dst: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_copy_dir(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, src: &str, dst: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_copy_dir(&session, session_id, src, dst, &app).await
 }
 
-#[tauri::command]
-pub async fn ssh_set_permissions(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str, mode: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_set_permissions(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str, mode: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_set_permissions(&session, path, mode).await
 }
 
-#[tauri::command]
-pub async fn ssh_check_space(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_check_space(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, path: &str) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_check_space(&session, path).await
 }
 
-#[tauri::command]
-pub async fn ssh_upload(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, remote_path: &str, data: Vec<u8>) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_upload(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, remote_path: &str, data: Vec<u8>) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     mgr.upload(session_id, remote_path, &data, &app).await
 }
 
-#[tauri::command]
-pub async fn ssh_upload_chunk(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, remote_path: &str, data: Vec<u8>, offset: u64) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_upload_chunk(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, remote_path: &str, data: Vec<u8>, offset: u64) -> Result<(), String> {
     // ponytail: release SshManager lock before I/O — uses cached SFTP session
     let session = { let mgr = ssh_mgr.lock().await; mgr.get_session(session_id)? };
     let sftp = ssh::session_open_sftp(&session).await?;
@@ -296,15 +296,15 @@ pub async fn ssh_upload_chunk(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManage
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ssh_sftp_reset(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_sftp_reset(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     mgr.sftp_reset(session_id);
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ssh_upload_files_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, files: Vec<(String, Vec<u8>)>) -> Result<u32, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_upload_files_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, files: Vec<(String, Vec<u8>)>) -> Result<u32, String> {
     // ponytail: get session under lock, then release lock for all I/O
     let session = { let mgr = ssh_mgr.lock().await; mgr.get_session(session_id)? };
     let sftp = ssh::session_open_sftp(&session).await?;
@@ -333,8 +333,8 @@ pub async fn ssh_upload_files_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<Ssh
     Ok(success)
 }
 
-#[tauri::command]
-pub async fn ssh_create_dirs_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, paths: Vec<String>) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_create_dirs_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, paths: Vec<String>) -> Result<(), String> {
     // ponytail: release lock before SSH exec
     let session = { let mgr = ssh_mgr.lock().await; mgr.get_session(session_id)? };
     if paths.is_empty() { return Ok(()); }
@@ -346,26 +346,28 @@ pub async fn ssh_create_dirs_batch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshM
 }
 
 // ponytail: execute arbitrary SSH command — used for tar extraction after batch upload
-#[tauri::command]
-pub async fn ssh_exec(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, command: &str) -> Result<(String, String, i32), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_exec(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, command: &str) -> Result<(String, String, i32), String> {
     let session = { let mgr = ssh_mgr.lock().await; mgr.get_session(session_id)? };
     ssh::session_exec_with_output(&session, command, 60).await
 }
 
-#[tauri::command]
-pub async fn ssh_download_file(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, url: &str, dest: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_download_file(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, url: &str, dest: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     mgr.download_file(session_id, url, dest, &app).await
 }
 
-#[tauri::command]
-pub async fn ssh_download_to_local(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, remote_path: &str, file_name: &str) -> Result<String, String> {
+#[cfg(feature = "desktop")]
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_download_to_local(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, remote_path: &str, file_name: &str) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await; let session = mgr.get_session(session_id)?; drop(mgr);
     ssh::session_download_to_local(&session, remote_path, file_name, &app, session_id).await
 }
 
-#[tauri::command]
-pub async fn ssh_save_as_local(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, remote_path: &str, file_name: &str) -> Result<String, String> {
+#[cfg(feature = "desktop")]
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_save_as_local(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, remote_path: &str, file_name: &str) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
     let dialog = app.dialog().file();
@@ -386,8 +388,8 @@ pub async fn ssh_save_as_local(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManag
     Ok(local_str)
 }
 
-#[tauri::command]
-pub async fn ssh_save_pause(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_save_pause(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     if let Some(ctrl) = mgr.transfer_ctrl.lock().unwrap().as_ref() {
         ctrl.paused.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -395,8 +397,8 @@ pub async fn ssh_save_pause(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ssh_save_resume(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_save_resume(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     if let Some(ctrl) = mgr.transfer_ctrl.lock().unwrap().as_ref() {
         ctrl.paused.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -404,8 +406,8 @@ pub async fn ssh_save_resume(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ssh_save_stop(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_save_stop(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     if let Some(ctrl) = mgr.transfer_ctrl.lock().unwrap().as_ref() {
         ctrl.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -413,23 +415,23 @@ pub async fn ssh_save_stop(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>
     Ok(())
 }
 
-#[tauri::command]
-pub async fn ssh_compress(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, paths: Vec<String>, output: &str, format: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_compress(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, paths: Vec<String>, output: &str, format: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     mgr.compress(session_id, &paths, output, format, &app).await
 }
 
-#[tauri::command]
-pub async fn ssh_extract(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, app: tauri::AppHandle, session_id: &str, archive_path: &str, dest_dir: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn ssh_extract(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, app: crate::runtime::AppHandle, session_id: &str, archive_path: &str, dest_dir: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     mgr.extract(session_id, archive_path, dest_dir, &app).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_reconnect(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    tunnel_mgr: tauri::State<'_, Arc<AsyncMutex<TunnelManager>>>,
-    app: tauri::AppHandle,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    tunnel_mgr: crate::runtime::State<'_, Arc<AsyncMutex<TunnelManager>>>,
+    app: crate::runtime::AppHandle,
     session_id: &str,
 ) -> Result<(), String> {
     // Close all tunnels for this session (old connection is being dropped)
@@ -439,7 +441,7 @@ pub async fn ssh_reconnect(
     mgr.reconnect(session_id, app).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn ssh_generate_keypair(algorithm: String, passphrase: Option<String>) -> Result<server::SshKeyPair, String> {
     let alg = algorithm;
     let pp = passphrase;
@@ -448,8 +450,9 @@ pub async fn ssh_generate_keypair(algorithm: String, passphrase: Option<String>)
         .map_err(|e| format!("Task join error: {}", e))?
 }
 
-#[tauri::command]
-pub async fn save_key_to_local(app: tauri::AppHandle, content: &str, file_name: &str) -> Result<String, String> {
+#[cfg(feature = "desktop")]
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn save_key_to_local(app: crate::runtime::AppHandle, content: &str, file_name: &str) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
     let dialog = app.dialog().file();

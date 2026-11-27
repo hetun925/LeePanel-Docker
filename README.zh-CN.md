@@ -41,6 +41,38 @@ LeePanel — 免费开源，下一代 Linux 服务器管理面板软件。
 
 🌐 官网: https://www.LeePanel.com
 
+---
+
+## 🐳 LeePanel-Docker — 非官方 Web 版
+
+> ⚠️ **非官方项目**：本仓库是社区对 [LeePanel](https://github.com/gna1280072/LeePanel) 的
+> Docker/Web 适配版，**不是**原作者发布的官方版本，也未获得原作者背书。
+> 原项目版权归 LeePanel 作者所有，本仓库保留 MIT LICENSE、原始版权声明以及上方的桌面版说明。
+
+把原来的桌面版 LeePanel 改成可通过浏览器访问、用 Docker Compose 一键部署的 Web 管理面板：
+
+- 多架构镜像：`linux/amd64`、`linux/arm64`；
+- 数据保存在 `/data` 持久卷，容器更新不丢配置；
+- 以非 root UID 10001 运行，`cap_drop: ALL`；不挂载 Docker Socket，不使用 host 网络；
+- SSH 密码/私钥口令加密保存，管理员口令哈希存储；登录限速、CSRF/Origin 校验、WebSocket 需认证。
+
+```bash
+mkdir leepanel && cd leepanel
+# 从本仓库复制 docker-compose.yml 和 .env.example
+cp .env.example .env
+# 编辑 .env，设置 LEEPANEL_ADMIN_PASSWORD
+docker compose up -d
+```
+
+浏览器打开 `http://NAS_IP:18090`。镜像：`ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+
+文档：[部署说明](docs/DEPLOY.zh-CN.md) · [飞牛 NAS 部署](docs/NAS-FNOS.zh-CN.md) ·
+[更新、备份与恢复](docs/UPDATE-BACKUP.zh-CN.md) · [安全说明](docs/SECURITY.zh-CN.md) ·
+[源码审计与迁移方案](docs/AUDIT.zh-CN.md) · [测试报告与功能状态](docs/TEST-REPORT.zh-CN.md)
+
+**状态**：功能完成度以测试报告为准。**镜像构建成功不等于功能可用**；未在测试报告中标记为
+“已验证”的功能，请视为未完成或未验证。默认仅建议内网使用；公网部署必须 HTTPS + VPN/访问控制。
+
 
 ## 💡 为什么选择 LeePanel？
 

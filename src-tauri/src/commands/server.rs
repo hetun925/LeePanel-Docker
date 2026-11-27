@@ -5,9 +5,9 @@ use server::*;
 
 // ===== Server Commands =====
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_system_info(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<SystemInfo, String> {
     let mgr = ssh_mgr.lock().await;
@@ -17,9 +17,9 @@ pub async fn server_get_system_info(
     server::get_system_info(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_service_statuses(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<ServiceStatus>, String> {
     let mgr = ssh_mgr.lock().await;
@@ -29,9 +29,9 @@ pub async fn server_get_service_statuses(
     server::get_service_statuses(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_service_info(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     service: &str,
 ) -> Result<ServiceInfo, String> {
@@ -42,10 +42,10 @@ pub async fn server_get_service_info(
     server::get_service_info(&session, &cache, session_id, service).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_service_action(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    db: tauri::State<'_, DbPool>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    db: crate::runtime::State<'_, DbPool>,
     session_id: &str,
     service: &str,
     action: &str,
@@ -77,9 +77,9 @@ pub async fn server_service_action(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_read_remote_file(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     path: &str,
 ) -> Result<String, String> {
@@ -90,9 +90,9 @@ pub async fn server_read_remote_file(
     server::read_remote_file(&session, &cache, session_id, path).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_write_remote_file(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     path: &str,
     content: &str,
@@ -104,9 +104,9 @@ pub async fn server_write_remote_file(
     server::write_remote_file(&session, &cache, session_id, path, content).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_log_lines(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     path: &str,
     lines: u32,
@@ -118,9 +118,9 @@ pub async fn server_get_log_lines(
     server::get_log_lines(&session, &cache, session_id, path, lines).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_test_nginx_config(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<(bool, String), String> {
     let mgr = ssh_mgr.lock().await;
@@ -131,9 +131,9 @@ pub async fn server_test_nginx_config(
     Ok((code == 0, combined))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_list_nginx_vhosts(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<String>, String> {
     let mgr = ssh_mgr.lock().await;
@@ -143,9 +143,9 @@ pub async fn server_list_nginx_vhosts(
     server::list_nginx_vhosts(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_find_mysql_service(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<(String, ServiceInfo), String> {
     let mgr = ssh_mgr.lock().await;
@@ -155,9 +155,9 @@ pub async fn server_find_mysql_service(
     server::find_mysql_service(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_find_php_service(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<(String, ServiceInfo), String> {
     let mgr = ssh_mgr.lock().await;
@@ -167,9 +167,9 @@ pub async fn server_find_php_service(
     server::find_php_service(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_find_php_fpm_config(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<(String, String), String> {
     let mgr = ssh_mgr.lock().await;
@@ -179,9 +179,9 @@ pub async fn server_find_php_fpm_config(
     server::find_php_fpm_config(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_mysql_processes(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await;
@@ -191,9 +191,9 @@ pub async fn server_mysql_processes(
     server::get_mysql_processes(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_mysql_query(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     query: &str,
 ) -> Result<String, String> {
@@ -204,9 +204,9 @@ pub async fn server_mysql_query(
     server::exec_mysql_query(&session, &cache, session_id, query).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_list_databases(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<server::DbInfo>, String> {
     let mgr = ssh_mgr.lock().await;
@@ -216,9 +216,9 @@ pub async fn server_list_databases(
     server::list_databases(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_mysql_create_database(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -234,9 +234,9 @@ pub async fn server_mysql_create_database(
     server::create_database(&session, &cache, session_id, db_name, db_user, db_pass, charset, access_type, allowed_ip).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_mysql_delete_database(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -248,9 +248,9 @@ pub async fn server_mysql_delete_database(
     server::delete_database(&session, &cache, session_id, db_name, db_user).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_mysql_clear_database(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
 ) -> Result<String, String> {
@@ -261,9 +261,9 @@ pub async fn server_mysql_clear_database(
     server::clear_database(&session, &cache, session_id, db_name).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_mysql_change_db_access(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -278,9 +278,9 @@ pub async fn server_mysql_change_db_access(
     server::change_db_access(&session, &cache, session_id, db_name, db_user, db_pass, access_type, allowed_ip).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_change_mysql_root_password(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     new_password: &str,
 ) -> Result<String, String> {
@@ -291,9 +291,9 @@ pub async fn server_change_mysql_root_password(
     server::change_mysql_root_password(&session, &cache, session_id, new_password).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_change_db_user_password(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_user: &str,
     new_password: &str,
@@ -307,9 +307,9 @@ pub async fn server_change_db_user_password(
     server::change_db_user_password(&session, &cache, session_id, db_user, new_password, access_type, allowed_ip).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_save_db_remark(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     remark: &str,
@@ -321,9 +321,9 @@ pub async fn server_save_db_remark(
     server::save_db_remark(&session, &cache, session_id, db_name, remark).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_db_remarks(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<(String, String)>, String> {
     let mgr = ssh_mgr.lock().await;
@@ -335,9 +335,9 @@ pub async fn server_get_db_remarks(
 
 // ===== Database Credentials Commands =====
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_save_db_credentials(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -352,9 +352,9 @@ pub async fn server_save_db_credentials(
     server::save_db_credentials(&session, &cache, session_id, db_name, db_user, password, access_type, allowed_ip).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_db_credentials(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<crate::db::DbCredential>, String> {
     let mgr = ssh_mgr.lock().await;
@@ -364,9 +364,9 @@ pub async fn server_get_db_credentials(
     server::get_db_credentials(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_get_db_credential(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
 ) -> Result<Option<crate::db::DbCredential>, String> {
@@ -377,9 +377,9 @@ pub async fn server_get_db_credential(
     server::get_db_credential(&session, &cache, session_id, db_name).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_update_db_credential_password(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     password: &str,
@@ -391,9 +391,9 @@ pub async fn server_update_db_credential_password(
     server::update_db_credential_password(&session, &cache, session_id, db_name, password).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_backup_database(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -406,9 +406,9 @@ pub async fn server_backup_database(
     server::backup_database(&session, &cache, session_id, db_name, db_user, db_password).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_list_db_backups(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
 ) -> Result<Vec<server::BackupInfo>, String> {
@@ -419,9 +419,9 @@ pub async fn server_list_db_backups(
     server::list_db_backups(&session, &cache, session_id, db_name).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_delete_db_backup(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     backup_filename: &str,
 ) -> Result<String, String> {
@@ -432,9 +432,9 @@ pub async fn server_delete_db_backup(
     server::delete_db_backup(&session, &cache, session_id, backup_filename).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_download_db_backup(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     backup_filename: &str,
 ) -> Result<Vec<u8>, String> {
@@ -445,10 +445,11 @@ pub async fn server_download_db_backup(
     server::download_db_backup(&session, &cache, session_id, backup_filename).await
 }
 
-#[tauri::command]
+#[cfg(feature = "desktop")]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_save_db_backup_to_local(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    app: tauri::AppHandle,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    app: crate::runtime::AppHandle,
     session_id: &str,
     backup_filename: &str,
 ) -> Result<String, String> {
@@ -471,9 +472,9 @@ pub async fn server_save_db_backup_to_local(
     Ok(local_str)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_import_database_from_file(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -487,9 +488,9 @@ pub async fn server_import_database_from_file(
     server::import_database_from_file(&session, &cache, session_id, db_name, db_user, db_password, sql_content).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_import_database_from_file_bytes(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -504,9 +505,9 @@ pub async fn server_import_database_from_file_bytes(
     server::import_database_from_file_bytes(&session, &cache, session_id, db_name, db_user, db_password, file_name, file_bytes).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_import_database_from_backup(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_name: &str,
     db_user: &str,
@@ -522,9 +523,9 @@ pub async fn server_import_database_from_backup(
 
 // ===== Redis Commands =====
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_check_status(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<bool, String> {
     let mgr = ssh_mgr.lock().await;
@@ -534,9 +535,9 @@ pub async fn server_redis_check_status(
     server::check_redis_status(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_get_version(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await;
@@ -546,9 +547,9 @@ pub async fn server_redis_get_version(
     server::get_redis_version(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_dbsize_all(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<server::RedisDbSize>, String> {
     let mgr = ssh_mgr.lock().await;
@@ -558,9 +559,9 @@ pub async fn server_redis_dbsize_all(
     server::redis_dbsize_all(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_scan_keys(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_index: u8,
     pattern: &str,
@@ -575,9 +576,9 @@ pub async fn server_redis_scan_keys(
     server::redis_scan_keys(&session, &cache, session_id, db_index, pattern, search_type, cursor, count).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_set_key(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_index: u8,
     key: &str,
@@ -591,9 +592,9 @@ pub async fn server_redis_set_key(
     server::redis_set_key(&session, &cache, session_id, db_index, key, value, ttl).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_del_key(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_index: u8,
     keys: Vec<String>,
@@ -605,9 +606,9 @@ pub async fn server_redis_del_key(
     server::redis_del_key(&session, &cache, session_id, db_index, &keys).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_flushdb(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     db_index: u8,
 ) -> Result<String, String> {
@@ -618,9 +619,9 @@ pub async fn server_redis_flushdb(
     server::redis_flushdb(&session, &cache, session_id, db_index).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_save_backup(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<String, String> {
     let mgr = ssh_mgr.lock().await;
@@ -630,9 +631,9 @@ pub async fn server_redis_save_backup(
     server::redis_save_backup(&session, &cache, session_id).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_redis_list_backups(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
 ) -> Result<Vec<server::BackupInfo>, String> {
     let mgr = ssh_mgr.lock().await;

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
-use tauri::State;
+use crate::runtime::State;
 
 use crate::audit;
 use crate::ssh::SshManager;
@@ -10,7 +10,7 @@ use crate::DbPool;
 // ===== Port Management Commands =====
 
 /// List all listening ports on the remote server.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn port_list(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
@@ -23,7 +23,7 @@ pub async fn port_list(
 }
 
 /// Query a specific port's usage on the remote server.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn port_query(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
@@ -37,7 +37,7 @@ pub async fn port_query(
 }
 
 /// Kill a process by PID on the remote server.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn port_kill(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     db: State<'_, DbPool>,

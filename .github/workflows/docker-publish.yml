@@ -1,0 +1,312 @@
+name: Docker Publish (GHCR)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  # GHCR requires a lowercase image name; github.repository_owner is lowercase
+  # for this account, but the fixed suffix is kept explicit on purpose.
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/leepanel-docker
+
+jobs:
+  test:
+    name: Unit tests and frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Frontend build (desktop, TypeScript + Vite)
+        run: npm run build
+
+      - name: Frontend build (web, Tauri shims)
+        run: npm run build:web
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Rust tests (web feature, no Tauri/GTK)
+        working-directory: src-tauri
+        run: cargo test --locked --no-default-features --features web
+
+  build:
+    name: Build and push multi-arch image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=LeePanel-Docker
+            org.opencontainers.image.description=Unofficial Docker/Web port of LeePanel (SSH server management panel)
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+  smoke:
+    name: Smoke test ${{ matrix.arch }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start container, check health and auth
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+
+          NAME="leepanel-smoke-${ARCH}"
+          PORT=18090
+          DATA_DIR="$(mktemp -d)"
+          sudo chown -R 10001:10001 "${DATA_DIR}"
+
+          cleanup() {
+            docker logs "${NAME}" 2>&1 | tail -100 || true
+            docker rm -f "${NAME}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if [ -z "${IMAGE##*@}" ]; then
+            echo "::error::build digest is empty"
+            exit 1
+          fi
+
+          # Ephemeral throwaway password for this smoke container only.
+          ADMIN_PASSWORD="$(openssl rand -hex 24)"
+
+          echo "Image: ${IMAGE}"
+          docker run -d --name "${NAME}" \
+            --platform "linux/${ARCH}" \
+            -p "127.0.0.1:${PORT}:8080" \
+            -e LEEPANEL_ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
+            -e LEEPANEL_COOKIE_SECURE=false \
+            -v "${DATA_DIR}:/data" \
+            "${IMAGE}"
+
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "${i}" -eq 60 ]; then
+              echo "::error::health check timed out"
+              exit 1
+            fi
+            sleep 2
+          done
+
+          echo "healthz OK"
+          curl -fsS "http://127.0.0.1:${PORT}/" | grep -q 'id="root"'
+          echo "index.html OK"
+
+          # Unauthenticated session/API endpoints must be rejected.
+          ME_ANON="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/auth/me")"
+          case "${ME_ANON}" in
+            401|403) echo "anonymous auth/me rejected (${ME_ANON})" ;;
+            *) echo "::error::expected 401/403 for anonymous auth/me, got ${ME_ANON}"; exit 1 ;;
+          esac
+
+          # A cross-site Origin must be rejected before any credential check.
+          ORIGIN_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -H 'Origin: https://evil.example' \
+            -d "{\"password\":\"${ADMIN_PASSWORD}\"}")"
+          case "${ORIGIN_CODE}" in
+            403) echo "cross-site login rejected (403)" ;;
+            *) echo "::error::expected 403 for cross-site login, got ${ORIGIN_CODE}"; exit 1 ;;
+          esac
+
+          # Login with the throwaway admin password and keep the session cookie.
+          COOKIE_JAR="$(mktemp)"
+          LOGIN_HEADERS="$(mktemp)"
+          LOGIN_CODE="$(curl -s -o /dev/null -D "${LOGIN_HEADERS}" -w '%{http_code}' \
+            -c "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"password\":\"${ADMIN_PASSWORD}\"}")"
+          case "${LOGIN_CODE}" in
+            200|204) echo "login OK (${LOGIN_CODE})" ;;
+            *) echo "::error::expected 200/204 for login, got ${LOGIN_CODE}"; exit 1 ;;
+          esac
+          grep -qi 'set-cookie:.*httponly' "${LOGIN_HEADERS}" \
+            || { echo "::error::session cookie is missing HttpOnly"; exit 1; }
+          grep -qi 'set-cookie:.*samesite=strict' "${LOGIN_HEADERS}" \
+            || { echo "::error::session cookie is missing SameSite=Strict"; exit 1; }
+          echo "cookie attributes OK"
+
+          ME_CODE="$(curl -s -D /tmp/me.headers -o /tmp/me.json -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            "http://127.0.0.1:${PORT}/api/auth/me")"
+          case "${ME_CODE}" in
+            200) echo "auth/me OK" ;;
+            *) echo "::error::expected 200 for auth/me, got ${ME_CODE}"; exit 1 ;;
+          esac
+
+          CSRF="$(jq -r '.. | objects | (.csrfToken? // .csrf_token?) // empty' /tmp/me.json | head -n 1 || true)"
+          if [ -z "${CSRF}" ]; then
+            # Fallback for implementations that return the token in a header.
+            CSRF="$(grep -i '^x-csrf-token:' /tmp/me.headers | head -n 1 | cut -d: -f2- | tr -d ' \r' || true)"
+          fi
+          if [ -z "${CSRF}" ]; then
+            echo "::error::auth/me did not return a CSRF token"
+            exit 1
+          fi
+
+          # State-changing API calls must carry the CSRF token.
+          NO_CSRF_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+            -H 'Content-Type: application/json' \
+            -d '{"command":"config_list","args":{}}')"
+          case "${NO_CSRF_CODE}" in
+            403) echo "missing CSRF rejected (403)" ;;
+            *) echo "::error::expected 403 for missing CSRF, got ${NO_CSRF_CODE}"; exit 1 ;;
+          esac
+
+          # Authenticated invoke must succeed (safe read-only command).
+          AUTH_CODE="$(curl -s -o /tmp/invoke.json -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+            -H 'Content-Type: application/json' \
+            -H "X-CSRF-Token: ${CSRF}" \
+            -d '{"command":"config_list","args":{}}')"
+          case "${AUTH_CODE}" in
+            200) echo "authenticated invoke OK" ;;
+            *) echo "::error::expected 200 for authenticated invoke, got ${AUTH_CODE}"; cat /tmp/invoke.json; exit 1 ;;
+          esac
+
+          # A wrong password must be rejected.
+          BAD_LOGIN_CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d '{"password":"definitely-wrong-password"}')"
+          case "${BAD_LOGIN_CODE}" in
+            401|403) echo "wrong password rejected (${BAD_LOGIN_CODE})" ;;
+            *) echo "::error::expected 401/403 for wrong password, got ${BAD_LOGIN_CODE}"; exit 1 ;;
+          esac
+
+          # Unauthenticated management API must be rejected.
+          CODE="$(curl -s -o /dev/null -w '%{http_code}' \
+            -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+            -H 'Content-Type: application/json' \
+            -d '{"command":"config_list","args":{}}')"
+          case "${CODE}" in
+            401|403) echo "unauthenticated invoke rejected (${CODE})" ;;
+            *) echo "::error::expected 401/403 for unauthenticated invoke, got ${CODE}"; exit 1 ;;
+          esac
+
+          # The container must run as the non-root service user.
+          UID_IN_CONTAINER="$(docker exec "${NAME}" id -u)"
+          if [ "${UID_IN_CONTAINER}" != "10001" ]; then
+            echo "::error::container uid is ${UID_IN_CONTAINER}, expected 10001"
+            exit 1
+          fi
+          echo "non-root uid OK"
+
+          test -n "$(ls -A "${DATA_DIR}")"
+          echo "data directory has files"
+
+          # Restart and confirm the service comes back with the same volume.
+          docker restart "${NAME}" >/dev/null
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "${i}" -eq 60 ]; then
+              echo "::error::health check timed out after restart"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "restart OK"

@@ -41,6 +41,28 @@ src-tauri/.cargo/config.toml
 # Environment
 .env
 .env.local
+.env.*
+!.env.example
+
+# Web runtime data and secrets
+data/
+master.key
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+id_ecdsa
+
+# Local assistant config
+.claude/
 
 # Qoder AI assistant
 .qoder/
@@ -48,12 +70,12 @@ src-tauri/.cargo/config.toml
 # WorkBuddy workspace data (memory, skills, etc.)
 .workbuddy/
 
-# Documentation
-docs/
-
 # Internal application notes (not for open source)
 Codex_Open_Source_Application.md
 
 # Website
 website/
 website2/
+
+# local cargo mirror config (not part of the build)
+.cargo/

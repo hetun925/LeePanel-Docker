@@ -8,7 +8,7 @@
 
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::State;
+use crate::runtime::State;
 use tokio::sync::Mutex as AsyncMutex;
 use crate::audit::audit_log;
 use crate::ssh::{self, SshManager};
@@ -44,7 +44,7 @@ fn require_root(session: &ssh::SshSession) -> Result<(), String> {
 }
 
 /// 只读检测：依赖 / PAM / sshd_config / 当前账号 secret 四项状态。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tfa_get_status(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: String,
@@ -92,7 +92,7 @@ grep -q "^[[:space:]]*AuthenticationMethods" /etc/ssh/sshd_config 2>/dev/null &&
 }
 
 /// 安装 TOTP 组件（apt-get / dnf / yum / apk 按发行版分支）。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tfa_install(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     db: State<'_, DbPool>,
@@ -130,7 +130,7 @@ command -v google-authenticator >/dev/null 2>&1 && echo "INSTALL_OK" || { echo "
 }
 
 /// 写配置（备份 → PAM + sshd_config → `sshd -t` 预检 → reload；预检失败自动回滚）。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tfa_configure(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     db: State<'_, DbPool>,
@@ -195,7 +195,7 @@ echo "CONFIGURED"
 
 /// 初始化 TOTP secret（非交互生成），返回 base32 secret + otpauth URI + 备用码。
 /// secret 仅经加密通道回传前端展示，不落库、不进日志。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tfa_enroll(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     db: State<'_, DbPool>,
@@ -259,7 +259,7 @@ google-authenticator -t -d -f -r 3 -R 30 -w 3 -C -Q none -e 10 < /dev/null 2>&1
 /// 读取已初始化的 TOTP secret 与备用码（~/.google_authenticator）。
 /// 用于"查看备用码"与"继续用已有密钥"（向导检测到服务器已有 secret 时重建二维码）。
 /// secret 仅经加密通道回传前端展示，不落库、不进日志。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tfa_read_secret(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: String,
@@ -303,7 +303,7 @@ if [ -f ~/.google_authenticator ]; then cat ~/.google_authenticator; else echo "
 }
 
 /// 关闭 2FA：恢复备份（无备份则移除面板写入的行）→ 删除 secret → 预检 → reload。
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn tfa_disable(
     ssh_mgr: State<'_, Arc<AsyncMutex<SshManager>>>,
     db: State<'_, DbPool>,

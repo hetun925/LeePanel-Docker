@@ -4,24 +4,24 @@ use crate::{DbPool, ssh::SshManager, db::{FbDirCache, FbFavorites}};
 
 // ===== File Browser Favorites (SQLite) =====
 
-#[tauri::command]
-pub async fn fb_favorites_list(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, db: tauri::State<'_, DbPool>, session_id: &str) -> Result<Vec<String>, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_favorites_list(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, db: crate::runtime::State<'_, DbPool>, session_id: &str) -> Result<Vec<String>, String> {
     let mgr = ssh_mgr.lock().await;
     let host = mgr.get_host(session_id).unwrap_or_default();
     let conn = db.lock().map_err(|e| e.to_string())?;
     Ok(FbFavorites::list(&conn, &host))
 }
 
-#[tauri::command]
-pub async fn fb_favorites_add(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, db: tauri::State<'_, DbPool>, session_id: &str, path: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_favorites_add(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, db: crate::runtime::State<'_, DbPool>, session_id: &str, path: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     let host = mgr.get_host(session_id).unwrap_or_default();
     let conn = db.lock().map_err(|e| e.to_string())?;
     FbFavorites::add(&conn, &host, path)
 }
 
-#[tauri::command]
-pub async fn fb_favorites_remove(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, db: tauri::State<'_, DbPool>, session_id: &str, path: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_favorites_remove(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, db: crate::runtime::State<'_, DbPool>, session_id: &str, path: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     let host = mgr.get_host(session_id).unwrap_or_default();
     let conn = db.lock().map_err(|e| e.to_string())?;
@@ -30,8 +30,8 @@ pub async fn fb_favorites_remove(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshMan
 
 // ===== File Browser Directory Cache =====
 
-#[tauri::command]
-pub async fn fb_cache_get(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, db: tauri::State<'_, DbPool>, session_id: &str, path: &str) -> Result<Option<(String, i64)>, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_cache_get(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, db: crate::runtime::State<'_, DbPool>, session_id: &str, path: &str) -> Result<Option<(String, i64)>, String> {
     let mgr = ssh_mgr.lock().await;
     let host = mgr.get_host(session_id).unwrap_or_default();
     let conn = db.lock().map_err(|e| e.to_string())?;
@@ -43,8 +43,8 @@ pub async fn fb_cache_get(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>
     Ok(FbDirCache::get(&conn, &host, path, ttl))
 }
 
-#[tauri::command]
-pub async fn fb_cache_put(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, db: tauri::State<'_, DbPool>, session_id: &str, path: &str, data: &str, file_count: u32) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_cache_put(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, db: crate::runtime::State<'_, DbPool>, session_id: &str, path: &str, data: &str, file_count: u32) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     let host = mgr.get_host(session_id).unwrap_or_default();
     let conn = db.lock().map_err(|e| e.to_string())?;
@@ -56,8 +56,8 @@ pub async fn fb_cache_put(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>
 }
 
 // ponytail: touch cached_at without rewriting data
-#[tauri::command]
-pub async fn fb_cache_touch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>, db: tauri::State<'_, DbPool>, session_id: &str, path: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_cache_touch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, db: crate::runtime::State<'_, DbPool>, session_id: &str, path: &str) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
     let host = mgr.get_host(session_id).unwrap_or_default();
     let conn = db.lock().map_err(|e| e.to_string())?;
@@ -67,30 +67,30 @@ pub async fn fb_cache_touch(ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>
 }
 
 // ponytail: clear all directory cache
-#[tauri::command]
-pub async fn fb_cache_clear_all(db: tauri::State<'_, DbPool>) -> Result<u32, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_cache_clear_all(db: crate::runtime::State<'_, DbPool>) -> Result<u32, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     FbDirCache::clear_all(&conn)
 }
 
 // ponytail: count cached directories
-#[tauri::command]
-pub async fn fb_cache_count(db: tauri::State<'_, DbPool>) -> Result<u32, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn fb_cache_count(db: crate::runtime::State<'_, DbPool>) -> Result<u32, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     Ok(FbDirCache::count(&conn))
 }
 
 // ===== Generic UI State (reuses settings table) =====
 
-#[tauri::command]
-pub fn ui_state_get(db: tauri::State<'_, DbPool>, key: &str) -> Result<String, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn ui_state_get(db: crate::runtime::State<'_, DbPool>, key: &str) -> Result<String, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     conn.query_row("SELECT value FROM settings WHERE key = ?1", rusqlite::params![key], |row| row.get(0))
         .map_err(|_| String::new()) // ponytail: return empty on not-found, simpler than Option
 }
 
-#[tauri::command]
-pub fn ui_state_set(db: tauri::State<'_, DbPool>, key: &str, value: &str) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn ui_state_set(db: crate::runtime::State<'_, DbPool>, key: &str, value: &str) -> Result<(), String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", rusqlite::params![key, value])
         .map_err(|e| format!("Failed to save UI state: {}", e))?;

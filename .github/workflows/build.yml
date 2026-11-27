@@ -1,8 +1,9 @@
 name: Build and Release
 
+# Desktop packaging workflow inherited from upstream.
+# This fork publishes Docker images from tags; keep desktop installers manual so
+# a `v*` tag does not create unrelated desktop release artifacts.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:

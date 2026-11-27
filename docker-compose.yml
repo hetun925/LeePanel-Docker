@@ -1,0 +1,67 @@
+# LeePanel-Docker — unofficial Docker/Web port of LeePanel.
+# Copy .env.example to .env and set LEEPANEL_ADMIN_PASSWORD before starting.
+name: leepanel
+
+services:
+  leepanel:
+    # Pin a version tag for reproducible deployments, e.g.
+    # ghcr.io/ht845259223-ship-it/leepanel-docker:1.0.23
+    image: ${LEEPANEL_IMAGE:-ghcr.io/ht845259223-ship-it/leepanel-docker:latest}
+    container_name: leepanel
+    restart: unless-stopped
+
+    # NAS host port -> container HTTP port. Change LEEPANEL_HOST_PORT in .env.
+    ports:
+      - "${LEEPANEL_HOST_PORT:-18090}:8080"
+
+    environment:
+      LEEPANEL_PORT: "8080"
+      LEEPANEL_DATA_DIR: /data
+      LEEPANEL_STATIC_DIR: /app/dist
+      # Required on the very first start (server exits 1 with a clear error if
+      # missing). Once an admin exists it is ignored and may be removed from
+      # .env; use LEEPANEL_ADMIN_PASSWORD_FORCE_RESET=1 to rotate it later.
+      LEEPANEL_ADMIN_PASSWORD: ${LEEPANEL_ADMIN_PASSWORD:-}
+      # One-shot password reset; remove after the first successful restart.
+      # LEEPANEL_ADMIN_PASSWORD_FORCE_RESET: "1"
+      # Optional: only set this if you want to supply the master key through the
+      # environment. Leave unset to auto-generate /data/master.key; an empty
+      # value is treated as unset by the server.
+      # LEEPANEL_MASTER_KEY: ${LEEPANEL_MASTER_KEY}
+      LEEPANEL_MASTER_KEY_FILE: ${LEEPANEL_MASTER_KEY_FILE:-/data/master.key}
+      LEEPANEL_TRUST_PROXY: ${LEEPANEL_TRUST_PROXY:-false}
+      # Set when served through an HTTPS reverse proxy, e.g.
+      # https://panel.example.com — an https value enables Secure cookies
+      # automatically. Empty is treated as unset.
+      LEEPANEL_PUBLIC_ORIGIN: ${LEEPANEL_PUBLIC_ORIGIN:-}
+      LEEPANEL_ALLOWED_ORIGINS: ${LEEPANEL_ALLOWED_ORIGINS:-}
+      LEEPANEL_COOKIE_SECURE: ${LEEPANEL_COOKIE_SECURE:-auto}
+      RUST_LOG: ${RUST_LOG:-info}
+
+    volumes:
+      - leepanel-data:/data
+
+    # The container only needs outbound SSH. It does NOT mount the Docker
+    # socket and does NOT use host networking.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+
+    healthcheck:
+      test: ["CMD", "/app/leepanel-server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  leepanel-data:
+    name: leepanel-data

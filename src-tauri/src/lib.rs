@@ -1,37 +1,53 @@
-mod audit;
-mod config;
-mod credentials;
-mod db;
-mod permissions;
-mod server;
-mod ssh;
-mod ssl_cert;
-mod tunnel;
-mod commands;
+pub mod audit;
+pub mod config;
+pub mod credentials;
+pub mod db;
+pub mod permissions;
+pub mod runtime;
+#[cfg(feature = "web")]
+pub mod runtime_web;
+pub mod server;
+pub mod ssh;
+pub mod ssl_cert;
+pub mod tunnel;
+
+#[cfg(feature = "web")]
+pub mod vault;
+#[cfg(feature = "web")]
+pub mod web;
+
+pub mod commands;
 
 use rusqlite::Connection as SqliteConn;
-use ssh::SshManager;
-use tunnel::TunnelManager;
 use std::sync::Arc;
-use tauri::Manager;
 use tokio::sync::Mutex as AsyncMutex;
 
-type DbPool = std::sync::Mutex<SqliteConn>;
+/// Shared SQLite pool. `Arc` so both the desktop command layer and the web
+/// context can hold the same connection; SQLite itself is serialized by the
+/// mutex (WAL mode is enabled).
+pub type DbPool = Arc<std::sync::Mutex<SqliteConn>>;
 
 /// Pending host-key confirmation callbacks: session_id -> oneshot sender(bool = trusted).
 /// Registered during the SSH handshake, resolved by `ssh_confirm_host_key`.
-pub(crate) type HostKeyPending =
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>>;
+pub type HostKeyPending = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+>;
 
 /// Pending 2FA code requests: session_id -> oneshot sender(code).
 /// Registered while authenticating (server asked for a verification code),
 /// resolved by `ssh_submit_tfa_code` from the connect-time TOTP dialog.
-pub(crate) type TfaCodePending =
-    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>>;
+pub type TfaCodePending = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
+>;
 
-// ===== App Entry =====
+// ===== Desktop entry point (Tauri) =====
 
+#[cfg(feature = "desktop")]
 pub fn run() {
+    use crate::ssh::SshManager;
+    use crate::tunnel::TunnelManager;
+    use tauri::Manager;
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -56,7 +72,7 @@ pub fn run() {
             app.manage(tunnel_mgr);
 
             // Initialize SQLite database
-            let db = db::init_db().expect("Failed to initialize database");
+            let db = Arc::new(db::init_db().expect("Failed to initialize database"));
             // 凭据安全迁移：历史明文凭据 → 系统钥匙串（幂等；失败仅告警，不阻断启动）
             if let Err(e) = db::migrate_credentials(&db) {
                 log::warn!("Credential migration failed: {}", e);
@@ -190,4 +206,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+/// Shared application context for the headless web server.
+#[cfg(feature = "web")]
+#[derive(Clone)]
+pub struct WebContext {
+    pub db: Arc<std::sync::Mutex<SqliteConn>>,
+    pub ssh_mgr: Arc<AsyncMutex<ssh::SshManager>>,
+    pub tunnel_mgr: Arc<AsyncMutex<tunnel::TunnelManager>>,
+    pub host_key_pending: HostKeyPending,
+    pub tfa_code_pending: TfaCodePending,
+    pub app: runtime::AppHandle,
+    pub data_dir: std::path::PathBuf,
 }

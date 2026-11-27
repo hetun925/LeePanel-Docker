@@ -22,9 +22,9 @@ fn validate_site_domain(domain: &str) -> Result<(), String> {
     crate::permissions::validate_domain(domain.trim().trim_start_matches("*."))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_ssl_site_infos(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     targets: Vec<ssl_cert::SslTarget>,
 ) -> Result<Vec<ssl_cert::SslCertInfo>, String> {
@@ -38,9 +38,9 @@ pub async fn server_ssl_site_infos(
     ssl_cert::list_infos(&session, &targets).await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_ssl_precheck(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
     session_id: &str,
     domain: &str,
     cert_pem: &str,
@@ -64,11 +64,11 @@ pub async fn server_ssl_precheck(
     .await
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_ssl_install_custom(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    db: tauri::State<'_, DbPool>,
-    app: tauri::AppHandle,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    db: crate::runtime::State<'_, DbPool>,
+    app: crate::runtime::AppHandle,
     session_id: &str,
     domain: &str,
     config_path: &str,
@@ -117,11 +117,11 @@ pub async fn server_ssl_install_custom(
     result
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_ssl_generate_self_signed(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    db: tauri::State<'_, DbPool>,
-    app: tauri::AppHandle,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    db: crate::runtime::State<'_, DbPool>,
+    app: crate::runtime::AppHandle,
     session_id: &str,
     domain: &str,
     config_path: &str,
@@ -164,11 +164,11 @@ pub async fn server_ssl_generate_self_signed(
     result
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn server_ssl_remove_custom(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    db: tauri::State<'_, DbPool>,
-    app: tauri::AppHandle,
+    ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>,
+    db: crate::runtime::State<'_, DbPool>,
+    app: crate::runtime::AppHandle,
     session_id: &str,
     domain: &str,
     config_path: &str,

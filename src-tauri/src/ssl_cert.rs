@@ -12,7 +12,7 @@
 
 use crate::ssh::{SshCache, SshSession};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use crate::runtime::{AppHandle, Emitter};
 
 /// 证书 PEM 上限（含中间证书链）
 const MAX_CERT_BYTES: usize = 512 * 1024;

@@ -43,6 +43,41 @@ If you have any suggestions or feedback, feel free to share them in [GitHub Disc
 
 🌐 Website: https://www.LeePanel.com
 
+---
+
+## 🐳 LeePanel-Docker — unofficial Web edition
+
+> ⚠️ **Unofficial project**: this repository is a community Docker/Web adaptation of
+> [LeePanel](https://github.com/gna1280072/LeePanel). It is **not** the official release and is
+> not endorsed by the original author. The upstream MIT license, copyright notice and the
+> desktop edition above are retained unchanged.
+
+Run the same UI in a browser, deployed with Docker Compose — no Rust or Node build on your NAS:
+
+- Multi-arch images: `linux/amd64`, `linux/arm64`
+- Persistent `/data` volume; container upgrades keep your configuration
+- Runs as non-root UID 10001 with `cap_drop: ALL`; no Docker socket, no host networking
+- SSH passwords/passphrases encrypted at rest; admin password hashed; login rate limiting,
+  CSRF/Origin checks, authenticated WebSocket
+
+```bash
+mkdir leepanel && cd leepanel
+# copy docker-compose.yml and .env.example from this repository
+cp .env.example .env
+# set LEEPANEL_ADMIN_PASSWORD in .env
+docker compose up -d
+```
+
+Open `http://NAS_IP:18090`. Image: `ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+
+Documentation: [Deployment](docs/DEPLOY.zh-CN.md) · [fnOS NAS guide](docs/NAS-FNOS.zh-CN.md) ·
+[Update / backup / restore](docs/UPDATE-BACKUP.zh-CN.md) · [Security](docs/SECURITY.zh-CN.md) ·
+[Source audit](docs/AUDIT.zh-CN.md) · [Test report & feature status](docs/TEST-REPORT.zh-CN.md)
+
+**Status**: functionality is tracked in the test report. A successful build does **not** mean a
+feature works; anything not marked "verified" there is unverified. Intended for LAN use by
+default; public exposure requires HTTPS plus VPN/access control.
+
  
 ## 💡 Why LeePanel?
 
