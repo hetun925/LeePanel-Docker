@@ -10,27 +10,28 @@
 | 项目 | LeePanel-Docker（LeePanel 的非官方 Docker/Web 适配版） |
 | 仓库 | https://github.com/hetun925/LeePanel-Docker |
 | 镜像 | `ghcr.io/hetun925/leepanel-docker:latest` |
-| 版本标签 | 每次 main 构建同时发布 `1.0.23`、`1.0`、`1`（取自 `package.json`）；生产环境建议固定版本标签 |
+| 版本标签 | 每次 main 构建同时发布 `1.0.24`、`1.0`、`1`（取自 `package.json`）；生产环境建议固定版本标签 |
 | 上游项目 | [LeePanel](https://github.com/gna1280072/LeePanel)，MIT License，Copyright (c) 2026 LeePanel |
 | 许可证 | MIT；保留上游 `LICENSE`、`NOTICE` 与第三方许可证（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)） |
 | 项目性质 | 社区非官方项目，不是原作者发布的官方版本，未获原作者背书；不修改原作者仓库 |
 
 ### 发布验证
 
-构建、双架构 Smoke 与 Compose Smoke 均已在 GitHub Actions 完成（2026-11-28 00:00，北京时间）：
+构建、双架构 Smoke 与 Compose Smoke 均已在 GitHub Actions 完成（2026-11-28 00:25，北京时间）：
 
-- 构建与验证：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737>（test / build / amd64 / arm64 / compose 全部成功）
-- 镜像标签：`latest`、`1.0.23`、`1.0`、`1`、`sha-0fda7d4`（同一 digest）
-- OCI 标签已验证：`org.opencontainers.image.version=1.0.23`、`revision=0fda7d4…`、`source=https://github.com/hetun925/LeePanel-Docker`
+- 构建与验证：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680>（test / build / amd64 / arm64 / compose 全部成功）
+- 镜像标签：`latest`、`1.0.24`、`1.0`、`1`、`sha-36ef84f`（同一 digest）
+- OCI 标签已验证：`org.opencontainers.image.version=1.0.24`、`revision=36ef84f…`、`source=https://github.com/hetun925/LeePanel-Docker`
+- 1.0.24 包含：语言选择持久化修复、“更新”页版本说明、讨论/更新/关于链接指向本项目仓库
 
 镜像 index digest：
 
-`sha256:6a29bc83cbaeaec6cf280079b15abe9ca4bfcb259615aee73c010b43b3df2637`
+`sha256:a87963b4c4e13aa5544f1ea2218c99894447620da514f82c9501b7af8f49fb17`
 
-- linux/amd64：`sha256:ec229663498cf298395dccdead061406f403b8b037ab1be4418d4f760d1f6ae1`
-- linux/arm64：`sha256:2492cf51aaf91e73133973466b46056807649855eb23b76b04df59e506d03f40`
+- linux/amd64：`sha256:8d964cb16d7398b3670406dfcf79300d2655ba8bfbcbd8cdbfaa6d26d0114e27`
+- linux/arm64：`sha256:42dd3fd02a740188288c6814f94213753020e2cc247646f71c19462ce15f2997`
 
-GHCR 包已可匿名读取 OCI index、两个架构的 manifest 与 config blob。账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次带版本标签的构建（run 46028713032）在推送时因旧命名空间失效报 `owner not found`；已把仓库、镜像、Compose、文档和界面链接统一更新为 `hetun925`，上述 run 为修复后的结果。更早的 `sha-15e5bf3` 镜像仍保留在 GHCR。详见测试报告第 4、5.5 节。
+GHCR 包已可匿名读取 OCI index、两个架构的 manifest 与 config blob。账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次带版本标签的构建（run 46028713032）在推送时因旧命名空间失效报 `owner not found`；已把仓库、镜像、Compose、文档和界面链接统一更新为 `hetun925`，上述 run 为修复后的结果。更早的 `sha-15e5bf3`、`sha-0fda7d4` 镜像仍保留在 GHCR。详见测试报告第 4、5.5 节。
 
 ## 2. 5 分钟部署（Docker Compose）
 
@@ -125,7 +126,7 @@ docker compose logs -f --tail=100
 
 | # | 验收项 | 状态 | 证据/说明（摘要） |
 |---|--------|------|-------------------|
-| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run 46029849737 的 test/build 成功；当前 `latest` index digest `sha256:6a29…2637` |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run 46032653680 的 test/build 成功；当前 `latest` index digest `sha256:a879…fb17` |
 | 2 | Docker Compose 可以启动 | ✅ 已验证 | 同一 run 的 Compose smoke 真实 `docker compose up -d`、healthy |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开本机服务，登录表单渲染；`/healthz` 200；容器内同样通过 |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后恢复登录表单；匿名 `/api/auth/me` 401 |
@@ -137,11 +138,11 @@ docker compose logs -f --tail=100
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传/下载、新建/重命名/删除通过；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下重连后继续输入/执行；服务端重启后自动重连并保持登录 |
 | 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存连接 → 重启 → 重新登录并 `config_list` 仍返回该连接（Image/Compose Smoke） |
-| 13 | amd64 镜像测试通过 | ✅ 已验证 | run 46029849737 的 `Smoke test amd64` 任务通过 |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | run 46032653680 的 `Smoke test amd64` 任务通过 |
 | 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 `Smoke test arm64` 任务在 QEMU 下通过 |
 | 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 index/manifest/config blob（两架构）；smoke 按 digest 实际拉取并启动 |
 
-第 1、2、13、14、15 行的证据与运行链接见测试报告第 4、5.5 节。注意：首次 Docker Publish 的内置 smoke 失败是测试脚本对宿主目录执行 `ls` 的权限问题；账号改名后的首次版本标签构建则因旧 GHCR 命名空间失效报 `owner not found`。两者都不是产品缺陷，修复后 run 46029849737 全部任务通过。
+第 1、2、13、14、15 行的证据与运行链接见测试报告第 4、5.5 节。注意：首次 Docker Publish 的内置 smoke 失败是测试脚本对宿主目录执行 `ls` 的权限问题；账号改名后的首次版本标签构建则因旧 GHCR 命名空间失效报 `owner not found`。两者都不是产品缺陷，修复后 run 46032653680 全部任务通过。
 
 ## 8. 已知限制
 

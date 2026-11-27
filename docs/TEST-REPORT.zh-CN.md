@@ -3,9 +3,9 @@
 > **重要**：本文件只记录**实际执行过**的测试。没有执行过的项目必须写“未验证”，
 > 不能用“工作流成功”“代码看起来没问题”“页面能打开”代替真实功能测试。
 >
-> 最后更新：2026-11-28 00:00（阶段 5：账号改名适配、版本标签发布、界面链接修复，重新构建并通过双架构/Compose 验证）
-> 对应镜像代码：`0fda7d4`
-> 镜像 index digest：`sha256:6a29bc83cbaeaec6cf280079b15abe9ca4bfcb259615aee73c010b43b3df2637`
+> 最后更新：2026-11-28 00:25（阶段 6：语言选择持久化、1.0.24 版本说明，重新构建并通过双架构/Compose 验证）
+> 对应镜像代码：`36ef84f`
+> 镜像 index digest：`sha256:a87963b4c4e13aa5544f1ea2218c99894447620da514f82c9501b7af8f49fb17`
 
 ## 1. 当前结论
 
@@ -15,7 +15,8 @@
 - **静态覆盖检查（本会话执行）**：`generate_handler!` 204 个命令与 `web/dispatch.rs` 204 个分支一一对应；前端 177 个 `invoke()` 命令全部有分发分支，参数名比对 0 个缺失。静态检查不证明运行行为。
 - **本机运行验证（本会话执行，2026-11-27 20:56–20:59、21:58）**：使用协作会话构建的 Windows debug 服务端 + `dist` 静态文件，在 18092 端口验证了健康检查、静态页、匿名拒绝、恶意 Origin 拒绝、登录/登出、Cookie 属性、CSRF、`config_list`、错误口令、WebSocket 握手、凭据加密落盘、进程重启后配置保留；并用 headless Chrome 158 实际打开登录页、登录进入原版 UI、刷新保持会话、退出回到登录页，0 个 JS 异常。21:58 又在 18094 端口用 Chrome 实测：杀掉服务端再重启后，页面保持登录并自动重建 WebSocket（收到新的 `web-connected`），0 个 JS 异常。详见第 5 节。
 - **SSH/SFTP/终端（本会话执行，2026-11-27 22:15–22:45）**：使用本机 Node.js `ssh2` 测试服务器（127.0.0.1:2223，独立于仓库）完成真实 SSH/SFTP 协议联调：密码登录、明文/加密私钥登录、错误私钥口令拒绝、TOFU 主机指纹确认、终端输入输出、`ssh_exec`、SFTP 列目录/读/写、HTTP 分块上传/下载、新建目录/重命名/删除、双会话输出隔离、WS 重连后 SSH 会话保持、杀掉并重启 SSH 目标后 `ssh_reconnect` 成功；并用 headless Chrome 走原版 UI 登录、点击连接、在 xterm 输入 `echo ui-terminal-ok` 并看到回显。详见第 5.4 节。
-- **Docker/GHCR（本会话执行，2026-11-28 00:00）**：Actions 构建并推送多架构镜像成功（`linux/amd64` + `linux/arm64`，index digest `sha256:6a29…2637`），同时发布 `latest`、`1.0.23`、`1.0`、`1`、`sha-0fda7d4` 标签；内置 `Smoke test amd64`、`Smoke test arm64` 在两个架构上分别启动容器，验证 `/healthz`、登录页、匿名 API/WS 拒绝、管理员登录、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在；`Compose smoke (amd64)` 用仓库 `docker-compose.yml` 真实 `up -d`，验证 healthy、登录、CSRF、重启持久化。GHCR 包可匿名读取 manifest 与 config blob（amd64/arm64 均 200），OCI 版本/修订/源码标签已实测。
+- **Docker/GHCR（本会话执行，2026-11-28 00:25）**：Actions 构建并推送多架构镜像成功（`linux/amd64` + `linux/arm64`，index digest `sha256:a879…fb17`），同时发布 `latest`、`1.0.24`、`1.0`、`1`、`sha-36ef84f` 标签；内置 `Smoke test amd64`、`Smoke test arm64` 在两个架构上分别启动容器，验证 `/healthz`、登录页、匿名 API/WS 拒绝、管理员登录、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在；`Compose smoke (amd64)` 用仓库 `docker-compose.yml` 真实 `up -d`，验证 healthy、登录、CSRF、重启持久化。GHCR 包可匿名读取 manifest 与 config blob（amd64/arm64 均 200），OCI 版本/修订/源码标签已实测。
+- **语言持久化（本会话执行，2026-11-28 00:17–00:19，headless Chrome 158）**：选择简体中文后，语言写入浏览器 localStorage 与 SQLite；清除 Cookie 模拟会话失效并重新加载，登录页仍为中文；重新登录后界面保持中文，无需再次点击语言按钮（9/9 检查通过）。另用 `--lang=en-US` 的全新浏览器配置验证：SQLite 中已保存 `zh-CN` 时，英文浏览器登录后自动切换为中文（5/5 检查通过），且用户之后手动选择 English 能在刷新后保持。
 - **仍未验证**：真实 Ubuntu/Debian 主机上的业务命令（LNMP、站点、数据库、Redis、Docker、防火墙、监控等）、压缩/解压/复制/移动、chmod 的实际权限位、浏览器文件选择器上传/下载交互、100 MB 大文件/断点续传、旧库明文迁移样本。
 - 因此：**认证、SSH 连接与终端、SFTP 基础读写、多会话隔离、Docker 多架构构建/启动/持久化已有真实证据；大部分服务器管理业务模块仍不能声称通过。**
 
@@ -55,7 +56,7 @@
 
 | # | 验收项 | 状态 | 证据/说明 |
 |---|--------|------|-----------|
-| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46029849737](https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737) 的 test/build 任务成功；当前 `latest` index digest `sha256:6a29…2637`，标签 `1.0.23`/`1.0`/`1`（§4） |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46032653680](https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680) 的 test/build 任务成功；当前 `latest` index digest `sha256:a879…fb17`，标签 `1.0.24`/`1.0`/`1`（§4） |
 | 2 | Docker Compose 可以启动 | ✅ 已验证 | 同一 run 的 compose 任务真实 `docker compose up -d` 通过，healthy（§5.5） |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开 18092，渲染登录表单；服务端 `/healthz` 200、`/` 含 `id="root"`（第 5 节） |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后登录表单恢复；匿名 `/api/auth/me` 401 |
@@ -67,7 +68,7 @@
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传、HTTP 下载、新建目录/重命名/删除均通过（5.4）；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下断开并重连 WS，随后继续 `ssh_input`/`ssh_exec` 成功；服务端重启后浏览器自动重连并保持登录。断线期间输出仍不回放（已知限制） |
 | 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存 `smoke-persist` 连接 → `docker restart` / `docker compose restart` → 重新登录并 `config_list` 仍返回该连接（§5.5） |
-| 13 | amd64 镜像测试通过 | ✅ 已验证 | Actions run [46029849737](https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737) 的 `Smoke test amd64` 任务通过 |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | Actions run [46032653680](https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680) 的 `Smoke test amd64` 任务通过 |
 | 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 `Smoke test arm64` 任务在 QEMU 下通过（启动、登录、持久化均成功） |
 | 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 manifest + config blob（amd64/arm64 均 200）；两个 smoke 均按 digest 实际 `docker pull` 并启动。未在本机用无凭据 Docker 客户端复跑 |
 
@@ -134,14 +135,14 @@ npm test
 - 推送：GHCR，`GITHUB_TOKEN`，`packages: write`
 - 构建前测试任务：`npm test`、`npm run build`、`cargo test --locked --no-default-features --features web`（任一失败则不发布镜像）
 - 冒烟：拉取构建 digest，启动容器，检查 `/healthz`、登录页 HTML、匿名 `/api/auth/me` 与匿名 WebSocket 401、恶意 `Origin` 登录 403、管理员登录与 Cookie `HttpOnly; SameSite=Strict`、缺失 CSRF 403、带 CSRF 的已认证 `config_list`、错误口令被拒绝、未认证 API 401/403、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在。
-- 构建运行：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737>（test / build / amd64 / arm64 / compose 全部成功，2026-11-28 00:00）。
-- 历史：首次 Docker Publish（run 46019750562）的内置 smoke 因测试脚本对宿主临时目录执行 `ls` 失败，产品检查均已通过；提交 `86bd381` 改为 `docker exec … test -s /data/data.db` 后，独立 Image/Compose Smoke 通过。GitHub 账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次版本标签构建（run 46028713032）在推送阶段因旧 GHCR 命名空间失效报 `owner not found`；统一更新引用后 run 46029849737 通过。
-- 版本标签：`latest`、`1.0.23`、`1.0`、`1`、`sha-0fda7d4`（同一 digest）；OCI 标签实测 `org.opencontainers.image.version=1.0.23`、`revision=0fda7d4…`、`source=https://github.com/hetun925/LeePanel-Docker`。
+- 构建运行：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680>（test / build / amd64 / arm64 / compose 全部成功，2026-11-28 00:25）。
+- 历史：首次 Docker Publish（run 46019750562）的内置 smoke 因测试脚本对宿主临时目录执行 `ls` 失败，产品检查均已通过；提交 `86bd381` 改为 `docker exec … test -s /data/data.db` 后，独立 Image/Compose Smoke 通过。GitHub 账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次版本标签构建（run 46028713032）在推送阶段因旧 GHCR 命名空间失效报 `owner not found`；统一更新引用后 run 46029849737 通过。1.0.24 由 run 46032653680 发布，全部任务通过。
+- 版本标签：`latest`、`1.0.24`、`1.0`、`1`、`sha-36ef84f`（同一 digest）；OCI 标签实测 `org.opencontainers.image.version=1.0.24`、`revision=36ef84f…`、`source=https://github.com/hetun925/LeePanel-Docker`。
 - 镜像：`ghcr.io/hetun925/leepanel-docker:latest`
-  - index digest：`sha256:6a29bc83cbaeaec6cf280079b15abe9ca4bfcb259615aee73c010b43b3df2637`
-  - linux/amd64：`sha256:ec229663498cf298395dccdead061406f403b8b037ab1be4418d4f760d1f6ae1`
-  - linux/arm64：`sha256:2492cf51aaf91e73133973466b46056807649855eb23b76b04df59e506d03f40`
-- GHCR 包：匿名 registry token 可读取 `latest` 与 `1.0.23` 的 OCI index、两个架构的 manifest 与 config blob（均 200），说明包为 public；本机没有 Docker 客户端，未用无凭据 `docker pull` 复跑（GITHUB_TOKEN 无权限修改包可见性，但包当前已是 public）。
+  - index digest：`sha256:a87963b4c4e13aa5544f1ea2218c99894447620da514f82c9501b7af8f49fb17`
+  - linux/amd64：`sha256:8d964cb16d7398b3670406dfcf79300d2655ba8bfbcbd8cdbfaa6d26d0114e27`
+  - linux/arm64：`sha256:42dd3fd02a740188288c6814f94213753020e2cc247646f71c19462ce15f2997`
+- GHCR 包：匿名 registry token 可读取 `latest` 与 `1.0.24` 的 OCI index、两个架构的 manifest 与 config blob（均 200），说明包为 public；本机没有 Docker 客户端，未用无凭据 `docker pull` 复跑（GITHUB_TOKEN 无权限修改包可见性，但包当前已是 public）。
 
 ## 5. 运行验证记录（2026-11-27 20:56–23:35）
 
@@ -249,7 +250,7 @@ npm test
 | 重启后配置 | ✅ `config_list` 仍含 `smoke-persist` | ✅ `config_list` 仍含 `compose-persist` |
 | GHCR 匿名读取 | — | ✅ index / manifest / config blob 均 200（两架构） |
 
-运行链接：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>。2026-11-28 的 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737> 再次通过内置 `Smoke test amd64`、`Smoke test arm64` 与 `Compose smoke (amd64)`，对应 `latest` digest `sha256:6a29…2637`。
+运行链接：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>。2026-11-28 的 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680> 再次通过内置 `Smoke test amd64`、`Smoke test arm64` 与 `Compose smoke (amd64)`，对应 `latest` digest `sha256:a879…fb17`（1.0.24）。更早的 1.0.23 由 run 46029849737 发布（digest `sha256:6a29…2637`）。
 
 说明：首次 Docker Publish 的内置 smoke 在“数据目录有文件”这一步用宿主 `ls` 检查 UID 10001 拥有的临时目录，因权限不足失败；同一日志中 health、登录、Cookie、CSRF、非 root 等产品检查均已通过。修正测试脚本后，独立 Image Smoke/Compose Smoke 全部通过。该失败是测试脚本缺陷，不是镜像启动缺陷；保留记录以说明修复过程。
 
