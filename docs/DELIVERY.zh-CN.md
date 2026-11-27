@@ -1,0 +1,156 @@
+# LeePanel-Docker 交付说明
+
+> 本文汇总 LeePanel-Docker 的交付信息、部署步骤、功能状态与验收结论。
+> 文档之间的描述如有差异，以 [测试报告](TEST-REPORT.zh-CN.md) 和实际运行结果为准。
+
+## 1. 交付信息
+
+| 项目 | 内容 |
+|------|------|
+| 项目 | LeePanel-Docker（LeePanel 的非官方 Docker/Web 适配版） |
+| 仓库 | https://github.com/ht845259223-ship-it/LeePanel-Docker |
+| 镜像 | `ghcr.io/ht845259223-ship-it/leepanel-docker:latest` |
+| 上游项目 | [LeePanel](https://github.com/gna1280072/LeePanel)，MIT License，Copyright (c) 2026 LeePanel |
+| 许可证 | MIT；保留上游 `LICENSE`、`NOTICE` 与第三方许可证（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)） |
+| 项目性质 | 社区非官方项目，不是原作者发布的官方版本，未获原作者背书；不修改原作者仓库 |
+
+### 发布验证
+
+以下两项只在 GitHub Actions 实际运行、镜像实际推送后填写；填写前，Docker/GHCR 相关验收项均按未验证处理。
+
+Actions 构建记录：
+
+<!-- ACTIONS_RUN_URL -->
+
+镜像 digest：
+
+<!-- IMAGE_DIGEST -->
+
+## 2. 5 分钟部署（Docker Compose）
+
+1. 在 NAS/主机上创建目录，放入仓库中的 `docker-compose.yml`，并把 `.env.example` 复制为 `.env`：
+
+```bash
+mkdir -p leepanel && cd leepanel
+# 将仓库中的 docker-compose.yml 复制到当前目录
+cp .env.example .env
+```
+
+2. 编辑 `.env`，至少设置管理员口令。该变量首次启动必填，缺失时容器以 exit 1 退出：
+
+```dotenv
+LEEPANEL_ADMIN_PASSWORD=请替换为长随机口令
+LEEPANEL_HOST_PORT=18090
+```
+
+3. 启动并检查状态：
+
+```bash
+docker compose up -d
+docker compose ps
+docker compose logs -f --tail=100
+```
+
+4. 浏览器访问 `http://NAS_IP:18090`，默认用户名 `admin`，口令为 `.env` 中设置的值。
+
+- 默认端口：宿主机 `18090` → 容器 `8080`；可通过 `LEEPANEL_HOST_PORT` 修改宿主机端口。
+- 数据卷：命名卷 `leepanel-data` 挂载到容器 `/data`，容器升级不会删除该卷。
+- 首次启动会创建 `/data/data.db`；未显式提供主密钥时自动生成 `/data/master.key`。
+
+## 3. NAS 部署
+
+飞牛 fnOS 的界面操作、备份示例与交付检查清单见 [NAS-FNOS.zh-CN.md](NAS-FNOS.zh-CN.md)；通用部署、反向代理示例与故障排查见 [DEPLOY.zh-CN.md](DEPLOY.zh-CN.md)。
+
+关键约束：
+
+- 架构：目标平台为 `linux/amd64`、`linux/arm64`；对应多架构镜像的构建与实机启动尚未验证（见第 7 节）。
+- 网络：容器只需出站访问被管理服务器的 SSH 端口；面板默认映射为 `18090:8080`。
+- 使用范围：默认仅内网使用，不要把 `18090` 直接映射到公网。
+- 公网访问：必须通过 HTTPS 反向代理，并叠加 VPN/ZeroTier/Tailscale/Cloudflare Access 等访问控制；同时设置 `LEEPANEL_PUBLIC_ORIGIN=https://你的域名`（或 `LEEPANEL_COOKIE_SECURE=true`）。
+- 数据目录：默认使用命名卷 `leepanel-data`；若改用宿主机目录，需保证 UID 10001 可读写。
+- 飞牛上以纯 HTTP 内网访问时，按 NAS 文档将 `LEEPANEL_COOKIE_SECURE` 设为 `false`，否则登录 Cookie 可能不生效；配好 HTTPS 后改回 `auto` 或 `true`。
+
+## 4. 更新、备份与恢复
+
+完整命令与恢复演练要求见 [UPDATE-BACKUP.zh-CN.md](UPDATE-BACKUP.zh-CN.md)。
+
+- 更新：执行 `docker compose pull` 与 `docker compose up -d`；命名卷 `/data` 不受影响。回滚时在 `.env` 中固定旧版本标签后重复上述命令。
+- 备份：建议先执行 `docker compose stop leepanel`，再打包 `leepanel-data` 卷；备份包应包含 `data.db`、`data.db-wal`、`data.db-shm`（如存在）和 `master.key`。
+- **必须把 `/data/data.db` 与 `/data/master.key` 放在一起备份，并确保两者来自同一时间点。** 只恢复数据库而不恢复原主密钥，已保存的 SSH/数据库凭据将无法解密，只能重新录入。
+- 恢复：停止容器 → 清空数据卷 → 解压备份 → 执行 `chown -R 10001:10001 /data` → 启动并验证登录、已有服务器配置与终端连接。
+- 禁止执行 `docker compose down -v`，除非确认要删除整个数据卷。
+
+## 5. 功能状态
+
+完整清单见 [FEATURE-STATUS.zh-CN.md](FEATURE-STATUS.zh-CN.md)，测试证据见 [TEST-REPORT.zh-CN.md](TEST-REPORT.zh-CN.md)。
+
+**本机已实测（真实 SSH/SFTP 协议与浏览器验证）：**
+
+- Web 认证：登录、退出、刷新保持会话、登录限速、CSRF 与 Origin 校验。
+- SSH：密码登录、明文/加密私钥登录；错误私钥口令被拒绝；主机指纹 TOFU 确认。
+- 浏览器终端：在原版 UI 的 xterm 中输入命令并看到回显。
+- SFTP 基础操作：列目录、读/写、新建目录、重命名、删除；HTTP 分块上传/下载。
+- 多会话：两个并发 SSH 会话输出隔离，互不串线。
+- WebSocket 重连：断线重连后保持登录并保留 SSH 会话；服务端重启后自动重连。
+
+**已实现、但未在真实 Linux 主机验证：**
+
+- LNMP、站点、数据库、Redis、Docker 管理、防火墙、系统监控等业务模块（命令已接入分发器，未联调）。
+- 文件压缩/解压、复制/移动，以及 chmod 的实际权限位（chmod 仅验证命令调用成功）。
+
+> **构建成功不代表功能已验证。** 未在测试报告中标记为“已验证”的功能，交付时按未完成或未验证处理。
+
+## 6. 安全要点
+
+依据 [SECURITY.zh-CN.md](SECURITY.zh-CN.md)。该文描述安全设计目标，具体实现与验证状态以测试报告为准。
+
+- **凭据加密**：SSH 口令、私钥口令、数据库凭据等使用 32 字节主密钥加密；主密钥默认自动生成到 `/data/master.key`（0600），不写入 SQLite、镜像、Git 或日志。
+- **管理员口令**：使用 bcrypt 哈希后存入 SQLite，不保存明文；首次启动缺少 `LEEPANEL_ADMIN_PASSWORD` 时进程 exit 1。
+- **会话 Cookie**：具备 `HttpOnly`、`SameSite`、`Path=/`；HTTPS 下由 `LEEPANEL_PUBLIC_ORIGIN` 或 `LEEPANEL_COOKIE_SECURE=true` 启用 `Secure`。
+- **CSRF/Origin**：所有修改状态的请求校验 `Origin`/`Host`，并校验 CSRF token（请求头 `X-CSRF-Token`）。
+- **WebSocket 认证**：握手校验会话 Cookie 与 `Origin`，未认证直接拒绝。
+- **登录限速**：按 IP + 全局滑动窗口限速，连续失败触发 429 与退避。
+- **容器权限**：以非 root UID 10001 运行；`cap_drop: ALL`、`no-new-privileges:true`；不挂载 Docker Socket，不使用 host 网络，不使用 `--privileged`。
+- **网络边界**：默认仅内网；公网访问必须 HTTPS + VPN/访问控制，不要直接暴露 `18090`。
+
+## 7. 验收状态
+
+以下 15 项摘自 [TEST-REPORT.zh-CN.md](TEST-REPORT.zh-CN.md) 第 2 节，状态保持原文，未做升级。
+
+| # | 验收项 | 状态 | 证据/说明（摘要） |
+|---|--------|------|-------------------|
+| 1 | Docker 镜像可以成功构建 | ⏳ 未验证 | Dockerfile 已编写；本机无 Docker；Actions 未运行 |
+| 2 | Docker Compose 可以启动 | ⏳ 未验证 | compose 文件已编写；尚未启动 |
+| 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开本机服务，登录表单渲染；`/healthz` 200 |
+| 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后恢复登录表单；匿名 `/api/auth/me` 401 |
+| 5 | SQLite 数据重启后不丢失 | ⚠️ 部分 | 进程级验证通过；Docker 卷未验证 |
+| 6 | SSH 密码登录正常 | ✅ 已验证 | 本机 `ssh2` 测试服务器；HTTP API 与浏览器 UI 均登录成功 |
+| 7 | SSH 私钥登录正常 | ✅ 已验证 | 明文私钥、带口令私钥均成功；错误口令被拒绝 |
+| 8 | 浏览器终端能正常输入和输出 | ✅ 已验证 | headless Chrome：原版 UI 中 xterm 输入 `echo` 并显示回显 |
+| 9 | 多台服务器能独立管理 | ✅ 已验证 | 两个并发 SSH 会话输出互不串线，操作均带 sessionId |
+| 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传/下载、新建/重命名/删除通过；压缩/解压/复制/移动未验证 |
+| 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下重连后继续输入/执行；服务端重启后自动重连并保持登录 |
+| 12 | 容器重启后服务器配置仍然存在 | ⚠️ 部分 | 仅进程级验证；未在 Docker 容器/卷中验证 |
+| 13 | amd64 镜像测试通过 | ⏳ 未验证 | Actions 冒烟任务已编写，未运行 |
+| 14 | arm64 镜像测试通过 | ⏳ 未验证 | Actions 使用 QEMU；未运行 |
+| 15 | GHCR 镜像可以拉取 | ⏳ 未验证 | 工作流未推送；包可见性未设置 |
+
+第 1、2、13、14、15 行涉及 Docker 镜像构建、Compose 启动、双架构冒烟与 GHCR 拉取；待 GitHub Actions 与 compose 实际运行后，按测试报告第 4 节记录结果并更新本表，当前保持“未验证”。
+
+## 8. 已知限制
+
+- 本机 SSH/SFTP 测试使用 Node.js `ssh2` 测试服务器（真实 SSH/SFTP 协议、模拟远端 shell），不是真实 Linux 主机；LNMP、站点、数据库、Redis、Docker 管理、防火墙、监控等业务命令仍未验证。
+- 浏览器文件选择器上传/下载的真实交互未用 UI 完整走通；HTTP 分块传输接口已单独验证，但 100 MB 大文件与断点续传未验证。
+- Docker 镜像构建、Compose 启动、amd64/arm64 冒烟与 GHCR 拉取均待 Actions/实际环境运行后确认；本机无 Docker。
+- 公网暴露前必须部署 HTTPS 反向代理并叠加 VPN/访问控制；默认仅建议内网使用。
+- WebSocket 断线期间的终端输出不会回放；桌面版私钥路径/原生保存对话框不能直接用于 Web。
+- 旧库凭据迁移样本尚未实测；`PhpPanel`/`NginxPanel` 未接线，Redis 无恢复功能。
+
+## 9. 许可证与来源
+
+- 本项目基于上游 [LeePanel](https://github.com/gna1280072/LeePanel) 修改，原项目采用 MIT License，Copyright (c) 2026 LeePanel。
+- 仓库保留上游 `LICENSE`、`NOTICE` 及原始版权声明；修改部分版权归 LeePanel-Docker contributors，同样采用 MIT License。
+- 第三方依赖仍归各自许可证所有，详见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与依赖 lockfile。
+- LeePanel-Docker 是非官方社区项目，与原作者无隶属、背书或赞助关系。
+
+本文件由交付方整理，验证状态以测试报告为准
