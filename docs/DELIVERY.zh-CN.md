@@ -17,20 +17,20 @@
 
 ### 发布验证
 
-构建与双架构/Compose 验证均已在 GitHub Actions 完成（2026-11-27 23:20–23:35）：
+构建、双架构 Smoke 与 Compose Smoke 均已在 GitHub Actions 完成（2026-11-28 00:00，北京时间）：
 
-- 构建与推送：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46019750562>（test + build 成功）
-- Image Smoke（amd64 + arm64）：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>
-- Compose Smoke：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>
+- 构建与验证：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737>（test / build / amd64 / arm64 / compose 全部成功）
+- 镜像标签：`latest`、`1.0.23`、`1.0`、`1`、`sha-0fda7d4`（同一 digest）
+- OCI 标签已验证：`org.opencontainers.image.version=1.0.23`、`revision=0fda7d4…`、`source=https://github.com/hetun925/LeePanel-Docker`
 
 镜像 index digest：
 
-`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
+`sha256:6a29bc83cbaeaec6cf280079b15abe9ca4bfcb259615aee73c010b43b3df2637`
 
-- linux/amd64：`sha256:c8d1f20ebb7c3a78c574c5a98f0744165356699735576239933457860082fe3c`
-- linux/arm64：`sha256:3932faccdbc862c201576045fdf538255d59a295de08055b0bed3a1d702baf29`
+- linux/amd64：`sha256:ec229663498cf298395dccdead061406f403b8b037ab1be4418d4f760d1f6ae1`
+- linux/arm64：`sha256:2492cf51aaf91e73133973466b46056807649855eb23b76b04df59e506d03f40`
 
-GHCR 包已可匿名读取 OCI index、两个架构的 manifest 与 config blob。首次 Docker Publish 的内置 smoke 因测试脚本对宿主临时目录执行 `ls` 失败；产品检查（health/登录/Cookie/CSRF/非 root 等）均通过，修正脚本后独立 Image/Compose Smoke 全部通过。详见测试报告第 4、5.5 节。
+GHCR 包已可匿名读取 OCI index、两个架构的 manifest 与 config blob。账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次带版本标签的构建（run 46028713032）在推送时因旧命名空间失效报 `owner not found`；已把仓库、镜像、Compose、文档和界面链接统一更新为 `hetun925`，上述 run 为修复后的结果。更早的 `sha-15e5bf3` 镜像仍保留在 GHCR。详见测试报告第 4、5.5 节。
 
 ## 2. 5 分钟部署（Docker Compose）
 
@@ -125,8 +125,8 @@ docker compose logs -f --tail=100
 
 | # | 验收项 | 状态 | 证据/说明（摘要） |
 |---|--------|------|-------------------|
-| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run 46019750562 的 build 成功；index digest `sha256:3acf…45a3` |
-| 2 | Docker Compose 可以启动 | ✅ 已验证 | Compose Smoke 46026070423 真实 `docker compose up -d`、healthy |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run 46029849737 的 test/build 成功；当前 `latest` index digest `sha256:6a29…2637` |
+| 2 | Docker Compose 可以启动 | ✅ 已验证 | 同一 run 的 Compose smoke 真实 `docker compose up -d`、healthy |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开本机服务，登录表单渲染；`/healthz` 200；容器内同样通过 |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后恢复登录表单；匿名 `/api/auth/me` 401 |
 | 5 | SQLite 数据重启后不丢失 | ✅ 已验证 | 进程级 + 容器级（两架构/Compose）均验证重启后登录与 `config_list` 仍可用 |
@@ -137,11 +137,11 @@ docker compose logs -f --tail=100
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传/下载、新建/重命名/删除通过；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下重连后继续输入/执行；服务端重启后自动重连并保持登录 |
 | 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存连接 → 重启 → 重新登录并 `config_list` 仍返回该连接（Image/Compose Smoke） |
-| 13 | amd64 镜像测试通过 | ✅ 已验证 | Image Smoke 46026075640 amd64 任务通过 |
-| 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 arm64 任务在 QEMU 下通过 |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | run 46029849737 的 `Smoke test amd64` 任务通过 |
+| 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 `Smoke test arm64` 任务在 QEMU 下通过 |
 | 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 index/manifest/config blob（两架构）；smoke 按 digest 实际拉取并启动 |
 
-第 1、2、13、14、15 行的证据与运行链接见测试报告第 4、5.5 节。注意：首次 Docker Publish 的内置 smoke 失败是测试脚本对宿主目录执行 `ls` 的权限问题；产品检查均通过，修正后独立 Image/Compose Smoke 全绿。
+第 1、2、13、14、15 行的证据与运行链接见测试报告第 4、5.5 节。注意：首次 Docker Publish 的内置 smoke 失败是测试脚本对宿主目录执行 `ls` 的权限问题；账号改名后的首次版本标签构建则因旧 GHCR 命名空间失效报 `owner not found`。两者都不是产品缺陷，修复后 run 46029849737 全部任务通过。
 
 ## 8. 已知限制
 

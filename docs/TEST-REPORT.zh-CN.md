@@ -3,9 +3,9 @@
 > **重要**：本文件只记录**实际执行过**的测试。没有执行过的项目必须写“未验证”，
 > 不能用“工作流成功”“代码看起来没问题”“页面能打开”代替真实功能测试。
 >
-> 最后更新：2026-11-27 23:35（阶段 4：GHCR 多架构镜像、Compose、双架构启动与持久化实测通过）
-> 对应镜像代码：`15e5bf3`（工作树 main 为 `86bd381`，其后的改动仅为 CI/文档）
-> 镜像 index digest：`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
+> 最后更新：2026-11-28 00:00（阶段 5：账号改名适配、版本标签发布、界面链接修复，重新构建并通过双架构/Compose 验证）
+> 对应镜像代码：`0fda7d4`
+> 镜像 index digest：`sha256:6a29bc83cbaeaec6cf280079b15abe9ca4bfcb259615aee73c010b43b3df2637`
 
 ## 1. 当前结论
 
@@ -15,7 +15,7 @@
 - **静态覆盖检查（本会话执行）**：`generate_handler!` 204 个命令与 `web/dispatch.rs` 204 个分支一一对应；前端 177 个 `invoke()` 命令全部有分发分支，参数名比对 0 个缺失。静态检查不证明运行行为。
 - **本机运行验证（本会话执行，2026-11-27 20:56–20:59、21:58）**：使用协作会话构建的 Windows debug 服务端 + `dist` 静态文件，在 18092 端口验证了健康检查、静态页、匿名拒绝、恶意 Origin 拒绝、登录/登出、Cookie 属性、CSRF、`config_list`、错误口令、WebSocket 握手、凭据加密落盘、进程重启后配置保留；并用 headless Chrome 158 实际打开登录页、登录进入原版 UI、刷新保持会话、退出回到登录页，0 个 JS 异常。21:58 又在 18094 端口用 Chrome 实测：杀掉服务端再重启后，页面保持登录并自动重建 WebSocket（收到新的 `web-connected`），0 个 JS 异常。详见第 5 节。
 - **SSH/SFTP/终端（本会话执行，2026-11-27 22:15–22:45）**：使用本机 Node.js `ssh2` 测试服务器（127.0.0.1:2223，独立于仓库）完成真实 SSH/SFTP 协议联调：密码登录、明文/加密私钥登录、错误私钥口令拒绝、TOFU 主机指纹确认、终端输入输出、`ssh_exec`、SFTP 列目录/读/写、HTTP 分块上传/下载、新建目录/重命名/删除、双会话输出隔离、WS 重连后 SSH 会话保持、杀掉并重启 SSH 目标后 `ssh_reconnect` 成功；并用 headless Chrome 走原版 UI 登录、点击连接、在 xterm 输入 `echo ui-terminal-ok` 并看到回显。详见第 5.4 节。
-- **Docker/GHCR（本会话执行，2026-11-27 23:20–23:35）**：Actions 构建并推送多架构镜像成功（`linux/amd64` + `linux/arm64`，index digest `sha256:3acf…45a3`）；独立 Image Smoke 在两个架构上分别启动容器，验证 `/healthz`、登录页、匿名 API/WS 拒绝、管理员登录、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在；Compose Smoke 用仓库 `docker-compose.yml` 真实 `up -d`，验证 healthy、登录、CSRF、重启持久化。GHCR 包可匿名读取 manifest 与 config blob（amd64/arm64 均 200）。
+- **Docker/GHCR（本会话执行，2026-11-28 00:00）**：Actions 构建并推送多架构镜像成功（`linux/amd64` + `linux/arm64`，index digest `sha256:6a29…2637`），同时发布 `latest`、`1.0.23`、`1.0`、`1`、`sha-0fda7d4` 标签；内置 `Smoke test amd64`、`Smoke test arm64` 在两个架构上分别启动容器，验证 `/healthz`、登录页、匿名 API/WS 拒绝、管理员登录、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在；`Compose smoke (amd64)` 用仓库 `docker-compose.yml` 真实 `up -d`，验证 healthy、登录、CSRF、重启持久化。GHCR 包可匿名读取 manifest 与 config blob（amd64/arm64 均 200），OCI 版本/修订/源码标签已实测。
 - **仍未验证**：真实 Ubuntu/Debian 主机上的业务命令（LNMP、站点、数据库、Redis、Docker、防火墙、监控等）、压缩/解压/复制/移动、chmod 的实际权限位、浏览器文件选择器上传/下载交互、100 MB 大文件/断点续传、旧库明文迁移样本。
 - 因此：**认证、SSH 连接与终端、SFTP 基础读写、多会话隔离、Docker 多架构构建/启动/持久化已有真实证据；大部分服务器管理业务模块仍不能声称通过。**
 
@@ -55,8 +55,8 @@
 
 | # | 验收项 | 状态 | 证据/说明 |
 |---|--------|------|-----------|
-| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46019750562](https://github.com/hetun925/LeePanel-Docker/actions/runs/46019750562) 的 build 任务成功；index digest `sha256:3acf…45a3`（§4） |
-| 2 | Docker Compose 可以启动 | ✅ 已验证 | Compose Smoke run [46026070423](https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423) 真实 `docker compose up -d` 通过，healthy（§5.5） |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46029849737](https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737) 的 test/build 任务成功；当前 `latest` index digest `sha256:6a29…2637`，标签 `1.0.23`/`1.0`/`1`（§4） |
+| 2 | Docker Compose 可以启动 | ✅ 已验证 | 同一 run 的 compose 任务真实 `docker compose up -d` 通过，healthy（§5.5） |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开 18092，渲染登录表单；服务端 `/healthz` 200、`/` 含 `id="root"`（第 5 节） |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后登录表单恢复；匿名 `/api/auth/me` 401 |
 | 5 | SQLite 数据重启后不丢失 | ✅ 已验证 | 进程级已通过；容器级：Image Smoke 两架构 + Compose Smoke 均验证保存连接 → 重启 → 登录成功且 `config_list` 仍有该连接（§5.5） |
@@ -67,8 +67,8 @@
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传、HTTP 下载、新建目录/重命名/删除均通过（5.4）；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下断开并重连 WS，随后继续 `ssh_input`/`ssh_exec` 成功；服务端重启后浏览器自动重连并保持登录。断线期间输出仍不回放（已知限制） |
 | 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存 `smoke-persist` 连接 → `docker restart` / `docker compose restart` → 重新登录并 `config_list` 仍返回该连接（§5.5） |
-| 13 | amd64 镜像测试通过 | ✅ 已验证 | Image Smoke run [46026075640](https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640) 的 amd64 任务通过 |
-| 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 arm64 任务在 QEMU 下通过（启动、登录、持久化均成功） |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | Actions run [46029849737](https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737) 的 `Smoke test amd64` 任务通过 |
+| 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 `Smoke test arm64` 任务在 QEMU 下通过（启动、登录、持久化均成功） |
 | 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 manifest + config blob（amd64/arm64 均 200）；两个 smoke 均按 digest 实际 `docker pull` 并启动。未在本机用无凭据 Docker 客户端复跑 |
 
 图例：✅ 已验证（附证据）｜⏳ 未验证｜❌ 未实现｜⚠️ 部分通过。
@@ -134,16 +134,14 @@ npm test
 - 推送：GHCR，`GITHUB_TOKEN`，`packages: write`
 - 构建前测试任务：`npm test`、`npm run build`、`cargo test --locked --no-default-features --features web`（任一失败则不发布镜像）
 - 冒烟：拉取构建 digest，启动容器，检查 `/healthz`、登录页 HTML、匿名 `/api/auth/me` 与匿名 WebSocket 401、恶意 `Origin` 登录 403、管理员登录与 Cookie `HttpOnly; SameSite=Strict`、缺失 CSRF 403、带 CSRF 的已认证 `config_list`、错误口令被拒绝、未认证 API 401/403、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在。
-- 构建运行：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46019750562>（test / build 成功；首次内置 smoke 因测试脚本对宿主持久目录执行 `ls` 而失败，产品检查均已通过）。
-- 修复：提交 `86bd381` 把宿主 `ls` 改为 `docker exec … test -s /data/data.db`，并新增独立 `Image Smoke` 与 `Compose Smoke` 工作流。
-- 复验运行：
-  - Image Smoke：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>，amd64 + arm64 均成功（2026-11-27 23:34）。
-  - Compose Smoke：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>，真实 `docker compose up -d` 成功（2026-11-27 23:34）。
+- 构建运行：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737>（test / build / amd64 / arm64 / compose 全部成功，2026-11-28 00:00）。
+- 历史：首次 Docker Publish（run 46019750562）的内置 smoke 因测试脚本对宿主临时目录执行 `ls` 失败，产品检查均已通过；提交 `86bd381` 改为 `docker exec … test -s /data/data.db` 后，独立 Image/Compose Smoke 通过。GitHub 账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次版本标签构建（run 46028713032）在推送阶段因旧 GHCR 命名空间失效报 `owner not found`；统一更新引用后 run 46029849737 通过。
+- 版本标签：`latest`、`1.0.23`、`1.0`、`1`、`sha-0fda7d4`（同一 digest）；OCI 标签实测 `org.opencontainers.image.version=1.0.23`、`revision=0fda7d4…`、`source=https://github.com/hetun925/LeePanel-Docker`。
 - 镜像：`ghcr.io/hetun925/leepanel-docker:latest`
-  - index digest：`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
-  - linux/amd64：`sha256:c8d1f20ebb7c3a78c574c5a98f0744165356699735576239933457860082fe3c`
-  - linux/arm64：`sha256:3932faccdbc862c201576045fdf538255d59a295de08055b0bed3a1d702baf29`
-- GHCR 包：匿名 registry token 可读取 `latest` 的 OCI index、两个架构的 manifest 与 config blob（均 200），说明包为 public；本机没有 Docker 客户端，未用无凭据 `docker pull` 复跑（GITHUB_TOKEN 无权限修改包可见性，但包当前已是 public）。
+  - index digest：`sha256:6a29bc83cbaeaec6cf280079b15abe9ca4bfcb259615aee73c010b43b3df2637`
+  - linux/amd64：`sha256:ec229663498cf298395dccdead061406f403b8b037ab1be4418d4f760d1f6ae1`
+  - linux/arm64：`sha256:2492cf51aaf91e73133973466b46056807649855eb23b76b04df59e506d03f40`
+- GHCR 包：匿名 registry token 可读取 `latest` 与 `1.0.23` 的 OCI index、两个架构的 manifest 与 config blob（均 200），说明包为 public；本机没有 Docker 客户端，未用无凭据 `docker pull` 复跑（GITHUB_TOKEN 无权限修改包可见性，但包当前已是 public）。
 
 ## 5. 运行验证记录（2026-11-27 20:56–23:35）
 
@@ -251,7 +249,7 @@ npm test
 | 重启后配置 | ✅ `config_list` 仍含 `smoke-persist` | ✅ `config_list` 仍含 `compose-persist` |
 | GHCR 匿名读取 | — | ✅ index / manifest / config blob 均 200（两架构） |
 
-运行链接：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>。
+运行链接：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>。2026-11-28 的 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46029849737> 再次通过内置 `Smoke test amd64`、`Smoke test arm64` 与 `Compose smoke (amd64)`，对应 `latest` digest `sha256:6a29…2637`。
 
 说明：首次 Docker Publish 的内置 smoke 在“数据目录有文件”这一步用宿主 `ls` 检查 UID 10001 拥有的临时目录，因权限不足失败；同一日志中 health、登录、Cookie、CSRF、非 root 等产品检查均已通过。修正测试脚本后，独立 Image Smoke/Compose Smoke 全部通过。该失败是测试脚本缺陷，不是镜像启动缺陷；保留记录以说明修复过程。
 

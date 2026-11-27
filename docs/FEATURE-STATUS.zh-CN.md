@@ -58,8 +58,8 @@
 | 前端 | 文件选择器/下载/剪贴板 shim | ❌ 无 | 🟡 | 传输接口已验证；浏览器原生交互未完整联调 |
 | 前端 | 登录页/WebGate | ❌ 无 | ✅ | 本机浏览器验证：登录、刷新保持会话、退出回登录页 |
 | 其他 | 桌面上自动更新 | ✅ | ❌ | Web 用镜像更新 |
-| Docker | 镜像构建/运行 | — | ✅ | Actions 构建 amd64+arm64；两架构均启动并通过健康检查/登录/持久化（Image Smoke 46026075640） |
-| Docker | Compose 部署 | — | ✅ | 真实 `docker compose up -d`、healthy、登录、重启持久化通过（Compose Smoke 46026070423） |
+| Docker | 镜像构建/运行 | — | ✅ | Actions 构建 amd64+arm64；两架构均启动并通过健康检查/登录/持久化（run 46029849737） |
+| Docker | Compose 部署 | — | ✅ | 真实 `docker compose up -d`、healthy、登录、重启持久化通过（run 46029849737） |
 | CI | GHCR 多架构发布 | — | ✅ | `latest` + digest；index/两架构 manifest/config blob 可匿名读取 |
 | 测试 | Rust Web 单元测试 | — | ✅ | 本机 `cargo test --features web`：93/93 |
 | 文档 | 部署/NAS/备份/安全 | — | 🟡 | 已编写，随实现更新 |
