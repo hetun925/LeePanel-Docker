@@ -206,7 +206,7 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
             key={item.key}
             className={`sp-nav-item ${activeSection === item.key ? 'active' : ''}`}
             onClick={() => {
-              if (item.key === 'discussions') { open('https://github.com/ht845259223-ship-it/LeePanel-Docker/discussions'); return }
+              if (item.key === 'discussions') { open('https://github.com/hetun925/LeePanel-Docker/discussions'); return }
               // ponytail: no session → toast hint instead of disabling nav items
               if (!sessionId) { onShowToast?.(`⚠ ${t('common.connectFirst')}`); return }
               setActiveSection(item.key)

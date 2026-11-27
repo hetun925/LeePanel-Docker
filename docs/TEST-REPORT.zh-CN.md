@@ -55,8 +55,8 @@
 
 | # | 验收项 | 状态 | 证据/说明 |
 |---|--------|------|-----------|
-| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46019750562](https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46019750562) 的 build 任务成功；index digest `sha256:3acf…45a3`（§4） |
-| 2 | Docker Compose 可以启动 | ✅ 已验证 | Compose Smoke run [46026070423](https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423) 真实 `docker compose up -d` 通过，healthy（§5.5） |
+| 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run [46019750562](https://github.com/hetun925/LeePanel-Docker/actions/runs/46019750562) 的 build 任务成功；index digest `sha256:3acf…45a3`（§4） |
+| 2 | Docker Compose 可以启动 | ✅ 已验证 | Compose Smoke run [46026070423](https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423) 真实 `docker compose up -d` 通过，healthy（§5.5） |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开 18092，渲染登录表单；服务端 `/healthz` 200、`/` 含 `id="root"`（第 5 节） |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后登录表单恢复；匿名 `/api/auth/me` 401 |
 | 5 | SQLite 数据重启后不丢失 | ✅ 已验证 | 进程级已通过；容器级：Image Smoke 两架构 + Compose Smoke 均验证保存连接 → 重启 → 登录成功且 `config_list` 仍有该连接（§5.5） |
@@ -67,7 +67,7 @@
 | 10 | SFTP 上传下载真实可用 | ✅ 已验证 | 列目录/读/写、HTTP 分块上传、HTTP 下载、新建目录/重命名/删除均通过（5.4）；压缩/解压/复制/移动未验证 |
 | 11 | WebSocket 断线重连正常 | ✅ 已验证 | 活动 SSH 会话下断开并重连 WS，随后继续 `ssh_input`/`ssh_exec` 成功；服务端重启后浏览器自动重连并保持登录。断线期间输出仍不回放（已知限制） |
 | 12 | 容器重启后服务器配置仍然存在 | ✅ 已验证 | 保存 `smoke-persist` 连接 → `docker restart` / `docker compose restart` → 重新登录并 `config_list` 仍返回该连接（§5.5） |
-| 13 | amd64 镜像测试通过 | ✅ 已验证 | Image Smoke run [46026075640](https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640) 的 amd64 任务通过 |
+| 13 | amd64 镜像测试通过 | ✅ 已验证 | Image Smoke run [46026075640](https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640) 的 amd64 任务通过 |
 | 14 | arm64 镜像测试通过 | ✅ 已验证 | 同一 run 的 arm64 任务在 QEMU 下通过（启动、登录、持久化均成功） |
 | 15 | GHCR 镜像可以拉取 | ✅ 已验证 | 包可匿名读取 manifest + config blob（amd64/arm64 均 200）；两个 smoke 均按 digest 实际 `docker pull` 并启动。未在本机用无凭据 Docker 客户端复跑 |
 
@@ -134,12 +134,12 @@ npm test
 - 推送：GHCR，`GITHUB_TOKEN`，`packages: write`
 - 构建前测试任务：`npm test`、`npm run build`、`cargo test --locked --no-default-features --features web`（任一失败则不发布镜像）
 - 冒烟：拉取构建 digest，启动容器，检查 `/healthz`、登录页 HTML、匿名 `/api/auth/me` 与匿名 WebSocket 401、恶意 `Origin` 登录 403、管理员登录与 Cookie `HttpOnly; SameSite=Strict`、缺失 CSRF 403、带 CSRF 的已认证 `config_list`、错误口令被拒绝、未认证 API 401/403、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在。
-- 构建运行：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46019750562>（test / build 成功；首次内置 smoke 因测试脚本对宿主持久目录执行 `ls` 而失败，产品检查均已通过）。
+- 构建运行：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46019750562>（test / build 成功；首次内置 smoke 因测试脚本对宿主持久目录执行 `ls` 而失败，产品检查均已通过）。
 - 修复：提交 `86bd381` 把宿主 `ls` 改为 `docker exec … test -s /data/data.db`，并新增独立 `Image Smoke` 与 `Compose Smoke` 工作流。
 - 复验运行：
-  - Image Smoke：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640>，amd64 + arm64 均成功（2026-11-27 23:34）。
-  - Compose Smoke：<https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423>，真实 `docker compose up -d` 成功（2026-11-27 23:34）。
-- 镜像：`ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+  - Image Smoke：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>，amd64 + arm64 均成功（2026-11-27 23:34）。
+  - Compose Smoke：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>，真实 `docker compose up -d` 成功（2026-11-27 23:34）。
+- 镜像：`ghcr.io/hetun925/leepanel-docker:latest`
   - index digest：`sha256:3acfced6672abd1997142c004bcfababcfe518c44e5a75b5c2180e030af345a3`
   - linux/amd64：`sha256:c8d1f20ebb7c3a78c574c5a98f0744165356699735576239933457860082fe3c`
   - linux/arm64：`sha256:3932faccdbc862c201576045fdf538255d59a295de08055b0bed3a1d702baf29`
@@ -251,7 +251,7 @@ npm test
 | 重启后配置 | ✅ `config_list` 仍含 `smoke-persist` | ✅ `config_list` 仍含 `compose-persist` |
 | GHCR 匿名读取 | — | ✅ index / manifest / config blob 均 200（两架构） |
 
-运行链接：Image Smoke <https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/ht845259223-ship-it/LeePanel-Docker/actions/runs/46026070423>。
+运行链接：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>。
 
 说明：首次 Docker Publish 的内置 smoke 在“数据目录有文件”这一步用宿主 `ls` 检查 UID 10001 拥有的临时目录，因权限不足失败；同一日志中 health、登录、Cookie、CSRF、非 root 等产品检查均已通过。修正测试脚本后，独立 Image Smoke/Compose Smoke 全部通过。该失败是测试脚本缺陷，不是镜像启动缺陷；保留记录以说明修复过程。
 

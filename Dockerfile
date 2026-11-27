@@ -60,8 +60,8 @@ RUN apt-get update \
 LABEL org.opencontainers.image.title="LeePanel-Docker" \
       org.opencontainers.image.description="Unofficial Docker/Web port of LeePanel (SSH server management panel)" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/ht845259223-ship-it/LeePanel-Docker" \
-      org.opencontainers.image.url="https://github.com/ht845259223-ship-it/LeePanel-Docker"
+      org.opencontainers.image.source="https://github.com/hetun925/LeePanel-Docker" \
+      org.opencontainers.image.url="https://github.com/hetun925/LeePanel-Docker"
 
 COPY --from=rust-builder --chown=10001:10001 /build/leepanel-server /app/leepanel-server
 COPY --from=frontend --chown=10001:10001 /build/dist /app/dist

@@ -4,8 +4,8 @@
 > 原项目：https://github.com/gna1280072/LeePanel（MIT License，Copyright (c) 2026 LeePanel）。
 > 本仓库不冒充官方版本，也不修改原作者仓库。
 >
-> 本仓库：https://github.com/ht845259223-ship-it/LeePanel-Docker
-> 镜像：`ghcr.io/ht845259223-ship-it/leepanel-docker:latest`
+> 本仓库：https://github.com/hetun925/LeePanel-Docker
+> 镜像：`ghcr.io/hetun925/leepanel-docker:latest`
 > 版本标签：`1.0.23`、`1.0`、`1`（与 `package.json` 一致）；生产环境建议固定版本标签而非 `latest`。
 >
 > **状态说明**：本文件描述的是目标部署方式。Web 服务端、登录、SSH/SFTP 等功能是否已经可用，
@@ -33,7 +33,7 @@
 | NAS / 主机 | 能运行 Docker 与 Docker Compose；amd64 或 arm64 |
 | 网络 | 容器能出站访问目标服务器的 SSH 端口；浏览器能访问 NAS 的映射端口 |
 | 凭据 | 目标服务器 SSH 账号（密码或私钥），以及 sudo 权限（按需） |
-| 镜像 | `ghcr.io/ht845259223-ship-it/leepanel-docker:latest` |
+| 镜像 | `ghcr.io/hetun925/leepanel-docker:latest` |
 | 安全 | **默认仅在内网使用**；公网必须 HTTPS + VPN/访问控制 |
 
 ## 3. 快速开始（Docker Compose）
@@ -113,7 +113,7 @@ http://NAS_IP:18090
 name: leepanel
 services:
   leepanel:
-    image: ${LEEPANEL_IMAGE:-ghcr.io/ht845259223-ship-it/leepanel-docker:latest}
+    image: ${LEEPANEL_IMAGE:-ghcr.io/hetun925/leepanel-docker:latest}
     container_name: leepanel
     restart: unless-stopped
     ports:
@@ -191,7 +191,7 @@ docker compose up -d
 
 ```dotenv
 # 1.0.23 为当前源码版本示例；请确认 GHCR 已有该标签，否则改用实际发布的版本
-LEEPANEL_IMAGE=ghcr.io/ht845259223-ship-it/leepanel-docker:1.0.23
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.23
 ```
 
 详细的备份/恢复/迁移步骤见 `docs/UPDATE-BACKUP.zh-CN.md`。
@@ -272,14 +272,14 @@ GitHub Actions 首次推送后，GHCR 包默认可能是私有。检查：
 ```bash
 # 未登录 GHCR 的机器上测试匿名拉取
 docker logout ghcr.io
-docker pull ghcr.io/ht845259223-ship-it/leepanel-docker:latest
+docker pull ghcr.io/hetun925/leepanel-docker:latest
 ```
 
 如果提示 denied/unauthorized：
 
 1. 打开 GitHub → 你的头像 → **Packages** → `leepanel-docker`；
 2. 右侧 **Package settings** → 页面底部 **Danger Zone** → **Change visibility** → **Public**；
-3. 确认包已关联到 `ht845259223-ship-it/LeePanel-Docker` 仓库；
+3. 确认包已关联到 `hetun925/LeePanel-Docker` 仓库；
 4. 再次执行匿名 `docker pull` 验证。
 
 私有包也可以使用，但 NAS 上需要：

@@ -9,7 +9,7 @@ on:
       image:
         description: "Image reference to test"
         required: false
-        default: "ghcr.io/ht845259223-ship-it/leepanel-docker:latest"
+        default: "ghcr.io/hetun925/leepanel-docker:latest"
 
 permissions:
   contents: read

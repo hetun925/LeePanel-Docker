@@ -122,7 +122,7 @@ docker compose up -d
 
 ```dotenv
 # 1.0.23 为示例；若 GHCR 尚无该标签，改用 latest 或实际发布的版本
-LEEPANEL_IMAGE=ghcr.io/ht845259223-ship-it/leepanel-docker:1.0.23
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.23
 ```
 
 更新前建议先备份数据卷。更新后确认：

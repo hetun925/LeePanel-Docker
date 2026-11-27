@@ -5,8 +5,8 @@ name: leepanel
 services:
   leepanel:
     # Pin a version tag for reproducible deployments, e.g.
-    # ghcr.io/ht845259223-ship-it/leepanel-docker:1.0.23
-    image: ${LEEPANEL_IMAGE:-ghcr.io/ht845259223-ship-it/leepanel-docker:latest}
+    # ghcr.io/hetun925/leepanel-docker:1.0.23
+    image: ${LEEPANEL_IMAGE:-ghcr.io/hetun925/leepanel-docker:latest}
     container_name: leepanel
     restart: unless-stopped
 

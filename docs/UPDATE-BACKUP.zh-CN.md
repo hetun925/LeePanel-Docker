@@ -20,7 +20,7 @@ docker compose up -d
 
 ```dotenv
 # 1.0.23 为示例；以 GHCR 实际存在的标签为准
-LEEPANEL_IMAGE=ghcr.io/ht845259223-ship-it/leepanel-docker:1.0.23
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.23
 ```
 
 然后：
