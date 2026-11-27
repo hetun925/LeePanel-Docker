@@ -13,7 +13,7 @@ on:
 
 permissions:
   contents: read
-  packages: read
+  packages: write
 
 jobs:
   compose:
@@ -32,6 +32,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Best effort: make the GHCR package publicly pullable. This can fail if
+      # GITHUB_TOKEN is not allowed to change user-package visibility; the
+      # manual fallback is documented in docs/DEPLOY.zh-CN.md.
+      - name: Make GHCR package public
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api -X PATCH user/packages/container/leepanel-docker -f visibility=public >/dev/null 2>&1; then
+            echo "GHCR package visibility set to public"
+          else
+            echo "::warning::Could not change GHCR visibility with GITHUB_TOKEN; set it manually in package settings"
+          fi
 
       - name: Start with docker compose and verify
         run: |
