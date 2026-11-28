@@ -65,7 +65,7 @@ docker compose up -d
 ```
 
 浏览器打开 `http://NAS_IP:18090`。镜像：`ghcr.io/hetun925/leepanel-docker:latest`
-（同时发布 `1.0.24`、`1.0`、`1` 等版本标签，取自 `package.json`；生产环境建议固定版本标签）
+（同时发布 `1.0.25`、`1.0`、`1` 等版本标签，取自 `package.json`；生产环境建议固定版本标签）
 
 文档：[交付说明](docs/DELIVERY.zh-CN.md) · [部署说明](docs/DEPLOY.zh-CN.md) · [飞牛 NAS 部署](docs/NAS-FNOS.zh-CN.md) ·
 [更新、备份与恢复](docs/UPDATE-BACKUP.zh-CN.md) · [安全说明](docs/SECURITY.zh-CN.md) ·

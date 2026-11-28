@@ -121,8 +121,8 @@ docker compose up -d
 固定版本（推荐，便于回滚）：
 
 ```dotenv
-# 1.0.24 为示例；若 GHCR 尚无该标签，改用 latest 或实际发布的版本
-LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.24
+# 1.0.25 为示例；若 GHCR 尚无该标签，改用 latest 或实际发布的版本
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.25
 ```
 
 更新前建议先备份数据卷。更新后确认：

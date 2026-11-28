@@ -19,8 +19,8 @@ docker compose up -d
 在 `.env` 中设置：
 
 ```dotenv
-# 1.0.24 为示例；以 GHCR 实际存在的标签为准
-LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.24
+# 1.0.25 为示例；以 GHCR 实际存在的标签为准
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.25
 ```
 
 然后：
