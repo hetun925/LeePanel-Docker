@@ -8,6 +8,7 @@
 - 运行时镜像默认 `TMPDIR=/tmp`（显式环境变量仍可覆盖），使临时目录位于 tmpfs
 - 文档修正：管理员口令使用 Argon2id（此前交付文档误写为 bcrypt）
 - 镜像只发布版本标签：`v1.0.25` 与 `latest`；不再发布 `sha-*`、`1.0`、`1` 等浮动标签
+- 仓库创建 `v1.0.25` Git 标签与 GitHub Release，便于固定版本部署与回滚
 
 ### English
 
@@ -15,6 +16,7 @@
 - The runtime image defaults `TMPDIR` to `/tmp` (an explicit override still wins), keeping the temporary directory on the tmpfs
 - Documentation fix: admin passwords use Argon2id (the delivery doc previously said bcrypt)
 - Images now publish version tags only: `v1.0.25` and `latest`; `sha-*`, `1.0`, and `1` floating tags are no longer produced
+- The repository now carries a `v1.0.25` Git tag and GitHub Release for pinned deployments and rollbacks
 
 ## 1.0.24 — 2026-11-28
 
