@@ -127,7 +127,7 @@ docker compose logs -f --tail=100
 | # | 验收项 | 状态 | 证据/说明（摘要） |
 |---|--------|------|-------------------|
 | 1 | Docker 镜像可以成功构建 | ✅ 已验证 | Actions run 46032653680 的 test/build 成功；当前 `latest` index digest `sha256:a879…fb17` |
-| 2 | Docker Compose 可以启动 | ✅ 已验证 | 同一 run 的 Compose smoke 真实 `docker compose up -d`、healthy |
+| 2 | Docker Compose 可以启动 | ✅ 已验证 | 同一 run 的 Compose smoke 真实 `docker compose up -d`、healthy；只读根加固另由 run [46096506757](https://github.com/hetun925/LeePanel-Docker/actions/runs/46096506757) 在分支验证（2026-11-28） |
 | 3 | 浏览器可以正常打开登录页面 | ✅ 已验证 | headless Chrome 158 打开本机服务，登录表单渲染；`/healthz` 200；容器内同样通过 |
 | 4 | 管理员登录与退出正常 | ✅ 已验证 | 浏览器与 curl 登录 200；退出后恢复登录表单；匿名 `/api/auth/me` 401 |
 | 5 | SQLite 数据重启后不丢失 | ✅ 已验证 | 进程级 + 容器级（两架构/Compose）均验证重启后登录与 `config_list` 仍可用 |

@@ -195,7 +195,7 @@
 - [x] Cookie 具备 HttpOnly/SameSite，HTTPS 下 Secure（本机实测）
 - [x] 错误 Origin 的状态修改请求被拒绝（本机 403）
 - [x] 非 root UID 10001 运行；`cap_drop: ALL`；无 Docker Socket（Image/Compose Smoke 实测 UID 与 Socket；`cap_drop` 见 compose）
-- [ ] 根文件系统只读，`/tmp` 为带 `noexec,nosuid,nodev` 的可写 tmpfs，且上传私钥可落盘为 0600（Compose Smoke 断言；待本次 CI 运行）
+- [x] 根文件系统只读，`/tmp` 为带 `noexec,nosuid,nodev` 的可写 tmpfs，且上传私钥可落盘为 0600（Compose Smoke run [46096506757](https://github.com/hetun925/LeePanel-Docker/actions/runs/46096506757)，2026-11-28）
 - [ ] 镜像内 `TMPDIR=/tmp`（下一次镜像构建后由 Image Smoke 断言）
 - [x] `/data` 权限 0700；`master.key` 0600（Image/Compose Smoke 实测）
 - [x] 数据库与日志中搜索不到 SSH 口令/私钥/数据库密码明文（本机保存凭据后数据文件无明文；日志未发现）

@@ -137,6 +137,7 @@ npm test
 - 冒烟：拉取构建 digest，启动容器，检查 `/healthz`、登录页 HTML、匿名 `/api/auth/me` 与匿名 WebSocket 401、恶意 `Origin` 登录 403、管理员登录与 Cookie `HttpOnly; SameSite=Strict`、缺失 CSRF 403、带 CSRF 的已认证 `config_list`、错误口令被拒绝、未认证 API 401/403、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在。
 - 构建运行：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680>（test / build / amd64 / arm64 / compose 全部成功，2026-11-28 00:25）。
 - 历史：首次 Docker Publish（run 46019750562）的内置 smoke 因测试脚本对宿主临时目录执行 `ls` 失败，产品检查均已通过；提交 `86bd381` 改为 `docker exec … test -s /data/data.db` 后，独立 Image/Compose Smoke 通过。GitHub 账号由 `ht845259223-ship-it` 改名为 `hetun925` 后，首次版本标签构建（run 46028713032）在推送阶段因旧 GHCR 命名空间失效报 `owner not found`；统一更新引用后 run 46029849737 通过。1.0.24 由 run 46032653680 发布，全部任务通过。
+- 只读根加固（分支 `deploy/readonly-root`，提交 `5956eb8`）：run [46096506757](https://github.com/hetun925/LeePanel-Docker/actions/runs/46096506757) 于 2026-11-28 10:07（北京时间）真实 `docker compose up -d` 通过，新增断言全部为绿：只读根、`/tmp` tmpfs 的 `noexec/nosuid/nodev`、`/tmp` 可写、`/app` 写入被拒绝、上传私钥后 `/tmp/leepanel-keys/<id>.pem` 存在且非空/0600、UID 10001、`/data` 0700 与 `master.key` 0600、重启后管理员与配置仍在。该运行使用已发布的 `:latest`（1.0.24）镜像，验证的是“加固后的 Compose 文件 + 已发布镜像”的组合；其后仅有文档提交。
 - 版本标签：`latest`、`1.0.24`、`1.0`、`1`、`sha-36ef84f`（同一 digest）；OCI 标签实测 `org.opencontainers.image.version=1.0.24`、`revision=36ef84f…`、`source=https://github.com/hetun925/LeePanel-Docker`。
 - 镜像：`ghcr.io/hetun925/leepanel-docker:latest`
   - index digest：`sha256:a87963b4c4e13aa5544f1ea2218c99894447620da514f82c9501b7af8f49fb17`
@@ -251,6 +252,8 @@ npm test
 | GHCR 匿名读取 | — | ✅ index / manifest / config blob 均 200（两架构） |
 
 运行链接：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026075640>；Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46026070423>。2026-11-28 的 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46032653680> 再次通过内置 `Smoke test amd64`、`Smoke test arm64` 与 `Compose smoke (amd64)`，对应 `latest` digest `sha256:a879…fb17`（1.0.24）。更早的 1.0.23 由 run 46029849737 发布（digest `sha256:6a29…2637`）。
+
+2026-11-28 的只读根加固在分支 `deploy/readonly-root`（提交 `5956eb8`）上由 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46096506757> 以真实 Docker Compose 复验：`compose read-only root OK`、`compose /tmp hardening options OK`、`compose /tmp writable OK`、`compose read-only /app probe OK`、`compose /tmp key materialization OK`、`compose data permissions OK (700/600), no docker socket`、`compose restart OK`、`compose admin persisted across restart OK`、`compose config persisted across restart OK` 均通过。该分支尚未合并到 `main`，NAS 上的容器未改动。
 
 说明：首次 Docker Publish 的内置 smoke 在“数据目录有文件”这一步用宿主 `ls` 检查 UID 10001 拥有的临时目录，因权限不足失败；同一日志中 health、登录、Cookie、CSRF、非 root 等产品检查均已通过。修正测试脚本后，独立 Image Smoke/Compose Smoke 全部通过。该失败是测试脚本缺陷，不是镜像启动缺陷；保留记录以说明修复过程。
 
