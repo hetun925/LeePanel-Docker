@@ -1,0 +1,11 @@
+# Reviewed false positives in the initial import (commit 91aa39a).
+# These are public test constants, not credentials or private key material.
+# See docs/SECURITY.zh-CN.md section 12 for the review note.
+#
+# WebSocket handshake nonce in the smoke-test curl command (not a secret).
+91aa39a1a0292b502b1058d0c28897a18420341c:.github/workflows/image-smoke.yml:generic-api-key:87
+91aa39a1a0292b502b1058d0c28897a18420341c:.github/workflows/docker-publish.yml:generic-api-key:347
+# PEM type-delimiter checks and test-only fixtures (not usable key material).
+91aa39a1a0292b502b1058d0c28897a18420341c:src-tauri/src/ssl_cert.rs:private-key:699
+91aa39a1a0292b502b1058d0c28897a18420341c:src-tauri/src/ssl_cert.rs:private-key:1419
+91aa39a1a0292b502b1058d0c28897a18420341c:src-tauri/src/server.rs:private-key:9748

@@ -74,7 +74,7 @@ Open `http://NAS_IP:18090`. Image: `ghcr.io/hetun925/leepanel-docker:latest`
 
 Documentation: [Delivery overview](docs/DELIVERY.zh-CN.md) · [Deployment](docs/DEPLOY.zh-CN.md) ·
 [fnOS NAS guide](docs/NAS-FNOS.zh-CN.md) · [Update / backup / restore](docs/UPDATE-BACKUP.zh-CN.md) ·
-[Security](docs/SECURITY.zh-CN.md) · [Source audit](docs/AUDIT.zh-CN.md) ·
+[Disaster recovery & redeploy](docs/RECOVERY.zh-CN.md) · [Security](docs/SECURITY.zh-CN.md) · [Source audit](docs/AUDIT.zh-CN.md) ·
 [Test report & feature status](docs/TEST-REPORT.zh-CN.md)
 
 **Status**: functionality is tracked in the test report. A successful build does **not** mean a

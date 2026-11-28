@@ -68,7 +68,7 @@ docker compose up -d
 （同时发布 `v1.0.25` 与 `latest` 版本标签，取自 `package.json`；生产环境建议固定版本标签）
 
 文档：[交付说明](docs/DELIVERY.zh-CN.md) · [部署说明](docs/DEPLOY.zh-CN.md) · [飞牛 NAS 部署](docs/NAS-FNOS.zh-CN.md) ·
-[更新、备份与恢复](docs/UPDATE-BACKUP.zh-CN.md) · [安全说明](docs/SECURITY.zh-CN.md) ·
+[更新、备份与恢复](docs/UPDATE-BACKUP.zh-CN.md) · [灾难恢复与重新部署](docs/RECOVERY.zh-CN.md) · [安全说明](docs/SECURITY.zh-CN.md) ·
 [源码审计与迁移方案](docs/AUDIT.zh-CN.md) · [测试报告与功能状态](docs/TEST-REPORT.zh-CN.md)
 
 **状态**：功能完成度以测试报告为准。**镜像构建成功不等于功能可用**；未在测试报告中标记为

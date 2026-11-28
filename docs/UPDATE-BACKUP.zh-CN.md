@@ -2,6 +2,8 @@
 
 > 适用于 LeePanel-Docker 的 Docker Compose 部署。
 > 所有命令都假设项目目录中有 `docker-compose.yml` 和 `.env`，数据卷名为 `leepanel-data`。
+> 如果原电脑、原 GitHub 仓库或原镜像也已丢失，先看
+> [RECOVERY.zh-CN.md](RECOVERY.zh-CN.md) 的源码/镜像恢复步骤，再回到本文恢复数据。
 
 ## 1. 更新镜像
 
@@ -180,12 +182,19 @@ docker compose logs -f --tail=100
 
 ## 7. 恢复演练记录
 
-每次备份后建议至少做一次恢复演练，并记录：
+### 2026-11-28 — GitHub Actions 临时环境（v1.0.25）
 
-- 备份文件时间/大小；
-- 恢复环境（NAS/机器）；
-- 健康检查结果；
-- 登录与服务器配置验证结果；
-- 终端/SFTP 验证结果（如版本已支持）。
+- 工作流：`.github/workflows/backup-restore-drill.yml`（手动触发）
+- run：<https://github.com/hetun925/LeePanel-Docker/actions/runs/46102758627>
+- 镜像：`ghcr.io/hetun925/leepanel-docker:v1.0.25`，index digest
+  `sha256:62d30b05…a49102`
+- 备份：临时卷的 `leepanel-data.tar.gz`，9,797 字节，包含 `data.db` 与
+  `master.key`
+- 结果：健康检查、保存配置、加密私钥读回、清空+恢复+chown、恢复后权限、
+  仅恢复数据库的负向 400 全部通过
+- 未覆盖：NAS 生产卷、真实 SSH 连接、浏览器 UI、反向代理 TLS、升级/回滚
+
+后续每次演练按同样格式追加，并保留 run 链接与镜像 digest。每次备份后建议至少
+做一次恢复演练。
 
 把结果补充到 `docs/TEST-REPORT.zh-CN.md`，不要只写“应该没问题”。

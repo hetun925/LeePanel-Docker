@@ -259,6 +259,32 @@ npm test
 
 说明：首次 Docker Publish 的内置 smoke 在“数据目录有文件”这一步用宿主 `ls` 检查 UID 10001 拥有的临时目录，因权限不足失败；同一日志中 health、登录、Cookie、CSRF、非 root 等产品检查均已通过。修正测试脚本后，独立 Image Smoke/Compose Smoke 全部通过。该失败是测试脚本缺陷，不是镜像启动缺陷；保留记录以说明修复过程。
 
+### 5.6 /data 冷备份与恢复演练（2026-11-28 11:25，北京时间）
+
+环境：GitHub Actions `ubuntu-latest`（`workflow_dispatch`），run
+[46102758627](https://github.com/hetun925/LeePanel-Docker/actions/runs/46102758627)，
+head `0c81605`，镜像 `ghcr.io/hetun925/leepanel-docker:v1.0.25`（index digest
+`sha256:62d30b058bdd892b096b74a0e4e68125fd36da53e2db995a063e5d4b71a49102`），
+临时 Alpine `3.20@sha256:d9e853…a4b6bc`。工作流只使用 run-id 命名的临时容器/卷，
+未接触 NAS 或生产数据。
+
+| 检查 | 结果 |
+|------|------|
+| 镜像 digest | ✅ 与 1.0.25 发布 digest 一致 |
+| 基线容器健康 | ✅ 新建卷、`LEEPANEL_ADMIN_PASSWORD_FILE` 注入管理员，`/healthz` 通过 |
+| 保存配置 | ✅ `config_save` 200 |
+| 上传并读回加密私钥 | ✅ `POST /api/keys` 200，返回 `vault-key:` ref；读回内容与上传文件逐字节一致 |
+| 冷备份 `/data` | ✅ tar 包包含 `data.db` 与 `master.key`（9,797 字节） |
+| 清空卷并恢复 | ✅ `rm -rf /data/*` 后解压、`chown -R 10001:10001 /data` |
+| 恢复后登录/配置/私钥 | ✅ 管理员登录 200、`config_list` 仍有 `drill-persist`、私钥读回一致 |
+| 恢复后权限 | ✅ `master.key` 0600，`data.db` uid 10001（证明 `-o` 解压后的 chown 生效） |
+| 只恢复数据库的负向验证 | ✅ 无 `master.key` 时返回 400，错误文本含 `Failed to decrypt credential` |
+| 清理 | ✅ 容器与临时卷删除；日志中的 `No such container` 来自对已删除容器的 `docker logs`，不影响结论 |
+
+结论：本次演练成功。它验证的是 `/data` 冷备份/恢复链路和加密凭据对 `master.key`
+的依赖，不覆盖浏览器 UI、真实 SSH 连接、NAS SMB/NFS、反向代理 TLS 或
+升级/回滚（见第 6 节）。这是本项目第一次实际执行恢复演练；此前只有文档与静态检查。
+
 ## 6. 已知限制（截至本报告）
 
 - 原版 `PhpPanel`、`NginxPanel` 未接线；

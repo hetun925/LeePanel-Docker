@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### 中文
+
+- 新增[项目恢复与重新部署指南](docs/RECOVERY.zh-CN.md)：GHCR 重新部署、源码 ZIP/bundle 恢复、NAS 数据卷恢复、升级回滚与验收清单
+- 新增手动 GitHub Actions 工作流 `.github/workflows/backup-restore-drill.yml`；2026-11-28 首次演练 run 46102758627 通过（`/data` 冷备份 → 清空 → 恢复 → 权限与 `master.key` 负向验证）
+- 安全记录：补充 Gitleaks 全历史扫描的 5 条已复核误报与 `.gitleaksignore` 说明
+
+### English
+
+- Added the [disaster recovery and redeployment guide](docs/RECOVERY.zh-CN.md): GHCR redeploy, source ZIP/bundle restore, NAS volume restore, upgrade/rollback and verification checklist
+- Added the manual `.github/workflows/backup-restore-drill.yml`; its first drill (run 46102758627) passed on 2026-11-28 (cold `/data` backup → clear → restore → permissions and missing-`master.key` negative check)
+- Security notes: documented the five reviewed Gitleaks false positives and the `.gitleaksignore` entries
+
 ## 1.0.25 — 2026-11-28
 
 ### 中文

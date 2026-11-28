@@ -103,7 +103,8 @@ docker start leepanel
 ```
 
 恢复见 `docs/UPDATE-BACKUP.zh-CN.md`。**必须把 `master.key` 和 `data.db` 一起备份**，
-否则恢复后已保存的凭据无法解密。
+否则恢复后已保存的凭据无法解密。换 NAS、源码丢失或镜像丢失时的完整步骤见
+`docs/RECOVERY.zh-CN.md`。
 
 也可以使用飞牛的存储快照/备份功能对整个 Docker 数据目录做快照，但恢复后同样要保证
 `master.key` 与数据库来自同一时间点。

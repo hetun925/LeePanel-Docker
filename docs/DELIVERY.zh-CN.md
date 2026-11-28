@@ -24,6 +24,7 @@
 - GitHub Release：<https://github.com/hetun925/LeePanel-Docker/releases/tag/v1.0.25>（标签指向 `c06f467`）
 - 发布镜像复验：Image Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46098985636>（两架构，断言 `TMPDIR=/tmp`）、Compose Smoke <https://github.com/hetun925/LeePanel-Docker/actions/runs/46098996281>（只读根、`/tmp` tmpfs、私钥 0600、重启持久化）
 - 1.0.25 包含：只读根 + `/tmp` tmpfs 加固、运行时 `TMPDIR=/tmp`、管理员口令使用 Argon2id 的文档修正（此前误写为 bcrypt）、镜像标签只保留版本号
+- 备份/恢复演练：2026-11-28 在 GitHub Actions 临时环境执行 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46102758627>，`/data` 冷备份、清空、恢复、权限与 `master.key` 负向验证全部通过；未触碰 NAS 生产数据。恢复与重建步骤见 [RECOVERY.zh-CN.md](RECOVERY.zh-CN.md)。
 - 镜像标签：`latest`、`v1.0.25`（同一 digest）；OCI 标签已验证：`org.opencontainers.image.version=1.0.25`、`revision=c06f467…`、`source=https://github.com/hetun925/LeePanel-Docker`
 
 镜像 index digest：
@@ -81,7 +82,9 @@ docker compose logs -f --tail=100
 
 ## 4. 更新、备份与恢复
 
-完整命令与恢复演练要求见 [UPDATE-BACKUP.zh-CN.md](UPDATE-BACKUP.zh-CN.md)。
+完整命令与恢复演练要求见 [UPDATE-BACKUP.zh-CN.md](UPDATE-BACKUP.zh-CN.md)；
+源码、GitHub 仓库、GHCR 镜像或整台 NAS 丢失后的重建步骤见
+[RECOVERY.zh-CN.md](RECOVERY.zh-CN.md)。
 
 - 更新：执行 `docker compose pull` 与 `docker compose up -d`；命名卷 `/data` 不受影响。回滚时在 `.env` 中固定旧版本标签后重复上述命令。
 - 备份：建议先执行 `docker compose stop leepanel`，再打包 `leepanel-data` 卷；备份包应包含 `data.db`、`data.db-wal`、`data.db-shm`（如存在）和 `master.key`。
