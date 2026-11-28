@@ -121,7 +121,8 @@
 - 不挂载 `/var/run/docker.sock`；
 - 不使用 `--privileged`；
 - 只需要出站访问目标服务器的 SSH 端口；
-- 建议 `cap_drop: ALL`、`no-new-privileges:true`、非 root UID 10001（Compose 已配置）。
+- 已配置 `cap_drop: ALL`、`no-new-privileges:true`、非 root UID 10001 和只读根文件系统；
+  `/data` 是唯一持久化可写路径，`/tmp` 使用带 `noexec,nosuid,nodev` 的 tmpfs（Compose 已配置）。
 
 ## 5. 文件与密钥
 
@@ -194,6 +195,8 @@
 - [x] Cookie 具备 HttpOnly/SameSite，HTTPS 下 Secure（本机实测）
 - [x] 错误 Origin 的状态修改请求被拒绝（本机 403）
 - [x] 非 root UID 10001 运行；`cap_drop: ALL`；无 Docker Socket（Image/Compose Smoke 实测 UID 与 Socket；`cap_drop` 见 compose）
+- [ ] 根文件系统只读，`/tmp` 为带 `noexec,nosuid,nodev` 的可写 tmpfs，且上传私钥可落盘为 0600（Compose Smoke 断言；待本次 CI 运行）
+- [ ] 镜像内 `TMPDIR=/tmp`（下一次镜像构建后由 Image Smoke 断言）
 - [x] `/data` 权限 0700；`master.key` 0600（Image/Compose Smoke 实测）
 - [x] 数据库与日志中搜索不到 SSH 口令/私钥/数据库密码明文（本机保存凭据后数据文件无明文；日志未发现）
 - [ ] 凭据加密迁移成功，旧明文列已清空（旧库样本未实测）

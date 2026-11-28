@@ -118,14 +118,97 @@ jobs:
           fi
           echo "compose non-root uid OK"
 
+          # Fail with an accurate message if exec itself is broken, rather than
+          # reporting a mount problem that does not exist.
+          docker compose exec -T leepanel true
+
+          if ! docker compose exec -T leepanel grep -Eq ' / .* ro(,| )' /proc/mounts; then
+            echo "::error::root filesystem is not mounted read-only"
+            docker compose exec -T leepanel cat /proc/mounts || true
+            exit 1
+          fi
+          echo "compose read-only root OK"
+
+          if ! docker compose exec -T leepanel sh -c "grep -Eq '^tmpfs /tmp tmpfs ([^ ]*,)?noexec(,| )' /proc/mounts \
+              && grep -Eq '^tmpfs /tmp tmpfs ([^ ]*,)?nosuid(,| )' /proc/mounts \
+              && grep -Eq '^tmpfs /tmp tmpfs ([^ ]*,)?nodev(,| )' /proc/mounts"; then
+            echo "::error::/tmp tmpfs is missing noexec/nosuid/nodev"
+            docker compose exec -T leepanel grep ' /tmp ' /proc/mounts || true
+            exit 1
+          fi
+          echo "compose /tmp hardening options OK"
+
+          docker compose exec -T leepanel sh -c 'echo tmp-ok > /tmp/.readonly-probe && rm -f /tmp/.readonly-probe'
+          echo "compose /tmp writable OK"
+
+          # Behavioural negative probe: the image layer must not be writable.
+          # The positive control rules out a shell/redirection failure being
+          # mistaken for a read-only mount.
+          docker compose exec -T leepanel sh -c ': > /tmp/.shell-probe && rm -f /tmp/.shell-probe'
+          if docker compose exec -T leepanel sh -c ': > /app/.ro-probe 2>/dev/null'; then
+            docker compose exec -T leepanel rm -f /app/.ro-probe || true
+            echo "::error::root filesystem is writable at /app"
+            exit 1
+          fi
+          echo "compose read-only /app probe OK"
+
+          # Exercise the /tmp-dependent SSH key path: upload a throwaway key,
+          # then try to connect to a port that always refuses. The error grep
+          # below is only a diagnostic; the load-bearing assertion is that the
+          # materialized file exists, is non-empty, and has mode 0600.
+          rm -f /tmp/smoke_key /tmp/smoke_key.pub
+          ssh-keygen -q -t ed25519 -N '' -f /tmp/smoke_key
+          KEY_UPLOAD_BODY="$(mktemp)"
+          KEY_UPLOAD_CODE="$(curl -s -o "${KEY_UPLOAD_BODY}" -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/keys?name=smoke" \
+            -H "X-CSRF-Token: ${CSRF}" \
+            --data-binary @/tmp/smoke_key)"
+          if [ "${KEY_UPLOAD_CODE}" != "200" ]; then
+            echo "::error::key upload failed (${KEY_UPLOAD_CODE})"
+            cat "${KEY_UPLOAD_BODY}"
+            exit 1
+          fi
+          KEY_REF="$(jq -r '.ref // empty' "${KEY_UPLOAD_BODY}")"
+          case "${KEY_REF}" in
+            vault-key:*) ;;
+            *) echo "::error::key upload did not return a vault-key ref"; exit 1 ;;
+          esac
+          KEY_ID="${KEY_REF#vault-key:}"
+
+          CONNECT_BODY="$(mktemp)"
+          CONNECT_CODE="$(curl -s -o "${CONNECT_BODY}" -w '%{http_code}' \
+            -b "${COOKIE_JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+            -H 'Content-Type: application/json' \
+            -H "X-CSRF-Token: ${CSRF}" \
+            -d "{\"command\":\"ssh_connect\",\"args\":{\"config\":{\"host\":\"127.0.0.1\",\"port\":1,\"username\":\"smoke\",\"keyPath\":\"${KEY_REF}\"}}}")"
+          if [ "${CONNECT_CODE}" != "400" ]; then
+            echo "::error::ssh_connect against a refused port returned ${CONNECT_CODE}, expected 400"
+            cat "${CONNECT_BODY}"
+            exit 1
+          fi
+          if grep -Eq 'Failed to create key temp dir|Failed to materialize key file|SSH 私钥不存在' "${CONNECT_BODY}"; then
+            echo "::error::key materialization failed under the read-only root"
+            cat "${CONNECT_BODY}"
+            exit 1
+          fi
+          KEY_FILE="/tmp/leepanel-keys/${KEY_ID}.pem"
+          MATERIALIZED_MODE="$(docker compose exec -T leepanel stat -c '%a' "${KEY_FILE}" 2>/dev/null || true)"
+          if [ "${MATERIALIZED_MODE}" != "600" ] || ! docker compose exec -T leepanel test -s "${KEY_FILE}"; then
+            echo "::error::materialized key is missing, empty, or not 0600 (mode=${MATERIALIZED_MODE})"
+            exit 1
+          fi
+          echo "compose /tmp key materialization OK"
+
           if docker compose exec -T leepanel test -e /var/run/docker.sock; then
             echo "::error::a Docker socket is visible inside the container"
             exit 1
           fi
           DATA_MODE="$(docker compose exec -T leepanel stat -c '%a' /data)"
-          KEY_MODE="$(docker compose exec -T leepanel stat -c '%a' /data/master.key)"
-          if [ "${DATA_MODE}" != "700" ] || [ "${KEY_MODE}" != "600" ]; then
-            echo "::error::unexpected data permissions (/data=${DATA_MODE}, master.key=${KEY_MODE})"
+          MASTER_KEY_MODE="$(docker compose exec -T leepanel stat -c '%a' /data/master.key)"
+          if [ "${DATA_MODE}" != "700" ] || [ "${MASTER_KEY_MODE}" != "600" ]; then
+            echo "::error::unexpected data permissions (/data=${DATA_MODE}, master.key=${MASTER_KEY_MODE})"
             exit 1
           fi
           echo "compose data permissions OK (700/600), no docker socket"

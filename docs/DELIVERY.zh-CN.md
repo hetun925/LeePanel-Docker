@@ -112,12 +112,12 @@ docker compose logs -f --tail=100
 依据 [SECURITY.zh-CN.md](SECURITY.zh-CN.md)。该文描述安全设计目标，具体实现与验证状态以测试报告为准。
 
 - **凭据加密**：SSH 口令、私钥口令、数据库凭据等使用 32 字节主密钥加密；主密钥默认自动生成到 `/data/master.key`（0600），不写入 SQLite、镜像、Git 或日志。
-- **管理员口令**：使用 bcrypt 哈希后存入 SQLite，不保存明文；首次启动缺少 `LEEPANEL_ADMIN_PASSWORD` 时进程 exit 1。
+- **管理员口令**：使用 Argon2id 哈希后存入 SQLite，不保存明文；首次启动缺少 `LEEPANEL_ADMIN_PASSWORD` 时进程 exit 1。
 - **会话 Cookie**：具备 `HttpOnly`、`SameSite`、`Path=/`；HTTPS 下由 `LEEPANEL_PUBLIC_ORIGIN` 或 `LEEPANEL_COOKIE_SECURE=true` 启用 `Secure`。
 - **CSRF/Origin**：所有修改状态的请求校验 `Origin`/`Host`，并校验 CSRF token（请求头 `X-CSRF-Token`）。
 - **WebSocket 认证**：握手校验会话 Cookie 与 `Origin`，未认证直接拒绝。
 - **登录限速**：按 IP + 全局滑动窗口限速，连续失败触发 429 与退避。
-- **容器权限**：以非 root UID 10001 运行；`cap_drop: ALL`、`no-new-privileges:true`；不挂载 Docker Socket，不使用 host 网络，不使用 `--privileged`。
+- **容器权限**：以非 root UID 10001 运行；`cap_drop: ALL`、`no-new-privileges:true`、只读根文件系统（仅 `/data` 持久化，`/tmp` 为 tmpfs）；不挂载 Docker Socket，不使用 host 网络，不使用 `--privileged`。
 - **网络边界**：默认仅内网；公网访问必须 HTTPS + VPN/访问控制，不要直接暴露 `18090`。
 
 ## 7. 验收状态

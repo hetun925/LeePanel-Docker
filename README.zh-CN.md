@@ -53,7 +53,7 @@ LeePanel — 免费开源，下一代 Linux 服务器管理面板软件。
 
 - 多架构镜像：`linux/amd64`、`linux/arm64`；
 - 数据保存在 `/data` 持久卷，容器更新不丢配置；
-- 以非 root UID 10001 运行，`cap_drop: ALL`；不挂载 Docker Socket，不使用 host 网络；
+- 以非 root UID 10001 运行，`cap_drop: ALL`、只读根文件系统（使用仓库提供的 Compose 文件时）和 `no-new-privileges`；不挂载 Docker Socket，不使用 host 网络；
 - SSH 密码/私钥口令加密保存，管理员口令哈希存储；登录限速、CSRF/Origin 校验、WebSocket 需认证。
 
 ```bash

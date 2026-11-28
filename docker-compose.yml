@@ -41,6 +41,19 @@ services:
     volumes:
       - leepanel-data:/data
 
+    # Only /data is persistent. The image and the rest of the root filesystem
+    # stay read-only; /tmp is a RAM-backed scratch area for materialized SSH
+    # keys and the one-shot SQLite migration backup.
+    read_only: true
+    tmpfs:
+      # 1 GiB covers the one-shot `VACUUM INTO` snapshot, which needs free space
+      # roughly equal to data.db. tmpfs only charges RAM for bytes actually
+      # written, but that RAM is not bounded by any mem_limit here, so a legacy
+      # database near the cap is copied into memory during migration.
+      # mode=1777 matches /tmp; noexec/nosuid/nodev are free hardening because
+      # the app only reads the materialized key files.
+      - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
+
     # The container only needs outbound SSH. It does NOT mount the Docker
     # socket and does NOT use host networking.
     security_opt:

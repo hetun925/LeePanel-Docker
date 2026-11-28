@@ -73,6 +73,16 @@ jobs:
           done
           echo "healthz OK"
 
+          # The runtime image must keep temp files on the tmpfs mount that the
+          # hardened Compose deployment provides.
+          TMPDIR_IN_IMAGE="$(docker run --rm --platform "linux/${{ matrix.arch }}" \
+            --entrypoint printenv "${IMAGE}" TMPDIR || true)"
+          if [ "${TMPDIR_IN_IMAGE}" != "/tmp" ]; then
+            echo "::error::image TMPDIR is '${TMPDIR_IN_IMAGE}', expected /tmp"
+            exit 1
+          fi
+          echo "image TMPDIR=/tmp OK"
+
           curl -fsS "http://127.0.0.1:${PORT}/" | grep -q 'id="root"'
           echo "index.html OK"
 

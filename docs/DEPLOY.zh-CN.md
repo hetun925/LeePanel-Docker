@@ -136,6 +136,9 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - leepanel-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -207,7 +210,7 @@ LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.24
    - 设置 `LEEPANEL_TRUST_PROXY=true`（仅当代理会覆盖 `X-Forwarded-For`/`X-Forwarded-Host`）；
    - 设置 `LEEPANEL_PUBLIC_ORIGIN=https://你的域名`，或直接 `LEEPANEL_COOKIE_SECURE=true`；
    - 服务端当前不解析 `X-Forwarded-Proto`，Secure 由 `LEEPANEL_PUBLIC_ORIGIN`/`LEEPANEL_COOKIE_SECURE` 决定。
-4. 挂载 Docker Socket、使用 host 网络、给容器 `--privileged` 都**不是**本项目的部署方式；不要这样做。
+4. 挂载 Docker Socket、使用 host 网络、给容器 `--privileged` 都**不是**本项目的部署方式；不要这样做。Compose 已启用只读根文件系统（仅 `/data` 持久化，`/tmp` 为 tmpfs），不要移除。`/tmp` 是内存支持的 tmpfs（上限 1 GiB，按实际写入占用内存）；迁移旧库时会临时占用与 `data.db` 相近的内存。
 5. 备份 `/data/master.key` 与 `data.db`；丢失主密钥将无法解密已保存的凭据。
 6. 详细威胁模型与凭据加密设计见 `docs/SECURITY.zh-CN.md`。
 

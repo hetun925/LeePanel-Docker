@@ -56,7 +56,8 @@ Run the same UI in a browser, deployed with Docker Compose — no Rust or Node b
 
 - Multi-arch images: `linux/amd64`, `linux/arm64`
 - Persistent `/data` volume; container upgrades keep your configuration
-- Runs as non-root UID 10001 with `cap_drop: ALL`; no Docker socket, no host networking
+- Runs as non-root UID 10001 with `cap_drop: ALL`, a read-only root filesystem (with the
+  provided Compose file), and `no-new-privileges`; no Docker socket, no host networking
 - SSH passwords/passphrases encrypted at rest; admin password hashed; login rate limiting,
   CSRF/Origin checks, authenticated WebSocket
 
