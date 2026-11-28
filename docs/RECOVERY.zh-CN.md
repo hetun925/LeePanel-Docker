@@ -242,6 +242,11 @@ master.key
 tar tzf backups/leepanel-data-YYYYmmdd-HHMMSS.tar.gz | grep -E '(^|/)(data\.db|master\.key)$'
 ```
 
+> 如果你通过 `LEEPANEL_MASTER_KEY` 环境变量提供主密钥，或把
+> `LEEPANEL_MASTER_KEY_FILE` 指向 `/data` 之外，上面只打包 `/data` 的备份
+> **不会包含**主密钥。此时必须单独备份该变量值或文件，并确保它与
+> `data.db` 来自同一时间点；否则恢复后已保存凭据同样无法解密。
+
 ### 5.2 恢复
 
 > 恢复会覆盖当前 `/data`。确认备份完整、`master.key` 与 `data.db` 来自同一时间点、
@@ -352,7 +357,9 @@ docker compose ps
 
 1. 把 `.env` 中的 `LEEPANEL_IMAGE` 改回旧版本对应的固定标签或 digest，
    例如 `ghcr.io/hetun925/leepanel-docker@sha256:<旧 index digest>`；
-   注意 `latest` 已经指向新版本，不能当作旧版本使用；
+   注意 `latest` 已经指向新版本，不能当作旧版本使用。标签格式也不同：
+   1.0.25 起为带 `v` 前缀的 `v1.0.25`，1.0.24 及更早为 `1.0.24`，
+   仓库不会为旧版本补建 `v1.0.24`；
 2. `docker compose pull && docker compose up -d`；
 3. 如果新版本已经修改了数据库结构，必须同时恢复升级前的 `/data` 备份，
    不能只回滚镜像。
