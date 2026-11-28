@@ -216,20 +216,22 @@
 gitleaks git . --redact --no-banner --log-opts="--all" -v
 ```
 
-发布仓库（7 个提交，含被 squash 的初始导入）首次扫描命中 5 条，全部位于初始提交
-`91aa39a`。逐条复核后确认是公开的测试常量/类型分隔符，不是凭据或私钥材料：
+发布仓库完整历史（379 个提交，含上游 LeePanel 历史；Gitleaks 实际扫描 372 个
+提交）首次扫描命中 5 条。逐条复核后确认是公开的测试常量/类型分隔符，不是凭据或
+私钥材料：
 
-| 文件:行（初始提交） | 规则 | 复核结论 |
-|---------------------|------|----------|
-| `.github/workflows/image-smoke.yml:87` | `generic-api-key` | WebSocket 握手用的随机 nonce，写在 curl 请求头里，不是账号凭据 |
-| `.github/workflows/docker-publish.yml:347` | `generic-api-key` | 同上，smoke 测试的握手 nonce |
-| `src-tauri/src/ssl_cert.rs:699` | `private-key` | 检查 PEM 类型分隔符的常量，不是密钥内容 |
-| `src-tauri/src/ssl_cert.rs:1419` | `private-key` | 故意构造的短 PEM 解析夹具，不是可用密钥 |
-| `src-tauri/src/server.rs:9748` | `private-key` | 对测试中即时生成密钥的 PEM 头做 `starts_with` 断言，不是嵌入密钥 |
+| 首次命中位置 | 规则 | 复核结论 |
+|--------------|------|----------|
+| `.github/workflows/image-smoke.yml:87`（af49b2c） | `generic-api-key` | WebSocket 握手用的随机 nonce，写在 curl 请求头里，不是账号凭据 |
+| `.github/workflows/docker-publish.yml:334`（af49b2c） | `generic-api-key` | 同上，smoke 测试的握手 nonce |
+| `src-tauri/src/ssl_cert.rs:699`（上游证书提交） | `private-key` | 检查 PEM 类型分隔符的常量，不是密钥内容 |
+| `src-tauri/src/ssl_cert.rs:1419`（上游证书提交） | `private-key` | 故意构造的短 PEM 解析夹具，不是可用密钥 |
+| `src-tauri/src/server.rs:9785`（c784901） | `private-key` | 对测试中即时生成密钥的 PEM 头做 `starts_with` 断言，不是嵌入密钥 |
 
-仓库根目录的 `.gitleaksignore` 只登记这 5 条已复核指纹，并在注释中说明原因；
-加入后重跑同一命令得到 `no leaks found`（exit 0）。`--staged` 扫描本次演练工作流
-改动同样为 `no leaks found`。
+同一内容也出现在被 squash 的初始导入提交 `91aa39a`（workflow 行号为 87/347，
+`server.rs` 为 9748）。仓库根目录的 `.gitleaksignore` 同时登记两组已复核指纹，
+并在注释中说明原因；加入后重跑同一命令得到 `no leaks found`（exit 0）。
+`--staged` 扫描本次文档改动同样为 `no leaks found`。
 
 旧工作区（未发布，365 个提交）的全历史扫描为 `no leaks found`；工作树定向扫描只
 命中同样的 PEM 测试常量与 WebSocket 握手 nonce，没有发现真实密钥。
