@@ -277,8 +277,15 @@ export default function SitesPanel({ sessionId, onOpenFolder, visible, onNavigat
                     <div className="site-domain">
                       <span
                         className="site-domain-text"
-                        style={{ cursor: 'pointer', textDecoration: 'underline', textDecorationStyle: 'dashed' }}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => openEdit(site)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            openEdit(site)
+                          }
+                        }}
                         title="Click to edit site"
                       >
                         {site.domain}
@@ -290,9 +297,22 @@ export default function SitesPanel({ sessionId, onOpenFolder, visible, onNavigat
                     <div className="site-info-row">
                       <span
                         className="site-info-value mono site-root-link"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onOpenFolder?.(site.root)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            onOpenFolder?.(site.root)
+                          }
+                        }}
                         title="Open in File Browser"
-                      >{site.root}</span>
+                      >
+                        {site.root}
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                        </svg>
+                      </span>
                     </div>
                     {site.php_version && (
                       <div className="site-info-row">

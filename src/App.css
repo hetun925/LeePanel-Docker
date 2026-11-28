@@ -4942,6 +4942,19 @@ body.dragging-files * {
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.site-domain-text:hover,
+.site-domain-text:focus-visible {
+  color: var(--accent);
+}
+
+.site-domain-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .site-ssl-badge {
@@ -4999,14 +5012,33 @@ body.dragging-files * {
 }
 
 .site-root-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   cursor: pointer;
-  text-decoration: underline;
-  text-decoration-style: dashed;
-  text-underline-offset: 2px;
+  transition: color 0.15s ease;
 }
 
-.site-root-link:hover {
+.site-root-link svg {
+  flex: none;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.site-root-link:hover,
+.site-root-link:focus-visible {
   color: var(--accent-hover);
+}
+
+.site-root-link:hover svg,
+.site-root-link:focus-visible svg {
+  opacity: 0.9;
+}
+
+.site-root-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .site-info-value.mono.small {

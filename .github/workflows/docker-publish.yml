@@ -96,7 +96,7 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           # Keep the package page to version tags only: `latest` plus the
-          # `v`-prefixed package.json version (for example v1.0.25).
+          # `v`-prefixed package.json version (for example v1.0.26).
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=v${{ steps.version.outputs.value }},enable={{is_default_branch}}

@@ -3,25 +3,14 @@ import { getVersion } from '@tauri-apps/api/app'
 import { check } from '@tauri-apps/plugin-updater'
 import { open } from '@tauri-apps/plugin-shell'
 import { useTranslation } from 'react-i18next'
+import { CHANGELOG_URL, RELEASE_NOTES } from '../../lib/releaseNotes'
 
 interface Step { text: string; status: 'pending' | 'ok' | 'fail' }
 
 export default function UpdatePanel() {
   const { t, i18n } = useTranslation()
   const isZh = i18n.language.toLowerCase().startsWith('zh')
-  const versionNotes = isZh
-    ? [
-        '讨论、更新和关于页面的链接改为本项目仓库',
-        '镜像同时发布 1.0.24 / 1.0 / 1 版本标签',
-        '修复重新打开或重新登录后语言选择恢复为英文的问题',
-        '语言按钮现在直接显示当前语言',
-      ]
-    : [
-        'Discussions, Update and About links now point to this project repository',
-        'Images are published with 1.0.24 / 1.0 / 1 version tags',
-        'Fixed the selected language reverting to English after reopening or signing in again',
-        'The language button now shows the current language',
-      ]
+  const isZhTW = i18n.language === 'zh-TW'
   const [appVersion, setAppVersion] = useState('')
   const [checking, setChecking] = useState(false)
   const [message, setMessage] = useState('')
@@ -134,7 +123,7 @@ export default function UpdatePanel() {
                 const idx = text.indexOf(url)
                 return (
                   <div style={{ marginTop: 4 }}>
-                    {idx >= 0 ? <>{text.slice(0, idx)}<a href="#" onClick={(e) => { e.preventDefault(); open(url) }} style={{ color: 'var(--accent)' }}>{url}</a>{text.slice(idx + url.length)}</> : text}
+                    {idx >= 0 ? <>{text.slice(0, idx)}<a href={url} target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); open(url) }} style={{ color: 'var(--accent)' }}>{url}</a>{text.slice(idx + url.length)}</> : text}
                   </div>
                 )
               })()}
@@ -143,23 +132,34 @@ export default function UpdatePanel() {
         </div>
       </div>
 
-      {/* Version notes */}
+      {/* Version notes: only the two latest releases */}
       <div className="settings-card" style={{ marginTop: 16 }}>
         <div className="settings-card-body">
           <div className="settings-row">
-            <span className="settings-label">{isZh ? '版本说明' : 'Release notes'}</span>
-            <span className="settings-value" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: 'var(--text-muted)' }}>v1.0.24</span>
+            <span className="settings-label">{t('settings.releaseNotes')}</span>
+            <span className="settings-value" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: 'var(--text-muted)' }}>
+              {t('settings.latestVersions')}
+            </span>
           </div>
-          <ul style={{ margin: '12px 0 0', paddingLeft: 20, fontSize: 13, lineHeight: 1.9, color: 'var(--text-muted)' }}>
-            {versionNotes.map((note) => <li key={note}>{note}</li>)}
-          </ul>
-          <div style={{ marginTop: 10, fontSize: 13 }}>
+          {RELEASE_NOTES.slice(0, 2).map((release, index) => (
+            <div key={release.version} style={{ marginTop: index === 0 ? 12 : 18 }}>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, fontWeight: 600, color: 'var(--text-strong)' }}>
+                {release.version}
+              </div>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 20, fontSize: 13, lineHeight: 1.8, color: 'var(--text-muted)' }}>
+                {(isZhTW ? release.zhTW : isZh ? release.zh : release.en).map((note) => <li key={note}>{note}</li>)}
+              </ul>
+            </div>
+          ))}
+          <div style={{ marginTop: 14, fontSize: 13 }}>
             <a
-              href="#"
-              onClick={(e) => { e.preventDefault(); open('https://github.com/hetun925/LeePanel-Docker/blob/main/CHANGELOG.md') }}
+              href={CHANGELOG_URL}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => { e.preventDefault(); open(CHANGELOG_URL) }}
               style={{ color: 'var(--accent)' }}
             >
-              {isZh ? '查看完整更新记录' : 'View full changelog'}
+              {t('settings.viewFullChangelog')}
             </a>
           </div>
         </div>
@@ -168,7 +168,7 @@ export default function UpdatePanel() {
       <div style={{ marginTop: 16, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.8 }}>
         <div style={{ fontWeight: 600, color: 'var(--text-strong)', marginBottom: 4 }}>{t('settings.updateFailedHint')}</div>
         <div>1、{t('settings.updateFailedProxyHint')}</div>
-        <div>2、{t('settings.updateFailedManualHint')} <a href="#" onClick={(e) => { e.preventDefault(); open('https://github.com/hetun925/LeePanel-Docker') }} style={{ color: 'var(--accent)' }}>https://github.com/hetun925/LeePanel-Docker</a></div>
+        <div>2、{t('settings.updateFailedManualHint')} <a href="https://github.com/hetun925/LeePanel-Docker" target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); open('https://github.com/hetun925/LeePanel-Docker') }} style={{ color: 'var(--accent)' }}>https://github.com/hetun925/LeePanel-Docker</a></div>
       </div>
     </div>
   )

@@ -1,15 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.0.26 — 2026-11-28
 
 ### 中文
 
+- 站点卡片的域名和目录地址去掉下划线，改为悬停高亮，界面更简洁
+- 更新页版本说明只展示最近 2 个版本，完整历史通过“查看完整更新记录”打开
+- 修复“查看完整更新记录”链接在 Web 版中指向当前页地址的问题
 - 新增[项目恢复与重新部署指南](docs/RECOVERY.zh-CN.md)：GHCR 重新部署、源码 ZIP/bundle 恢复、NAS 数据卷恢复、升级回滚与验收清单
 - 新增手动 GitHub Actions 工作流 `.github/workflows/backup-restore-drill.yml`；2026-11-28 首次演练 run 46102758627 通过（`/data` 冷备份 → 清空 → 恢复 → 权限与 `master.key` 负向验证）
 - 安全记录：补充 Gitleaks 全历史扫描的 5 条已复核误报与 `.gitleaksignore` 说明
 
 ### English
 
+- Removed underlines from the site domain and root path; both now highlight on hover for a cleaner card
+- The Update page now shows only the two latest releases; older notes are available through the full changelog link
+- Fixed the full-changelog link pointing at the current page URL in the web edition
 - Added the [disaster recovery and redeployment guide](docs/RECOVERY.zh-CN.md): GHCR redeploy, source ZIP/bundle restore, NAS volume restore, upgrade/rollback and verification checklist
 - Added the manual `.github/workflows/backup-restore-drill.yml`; its first drill (run 46102758627) passed on 2026-11-28 (cold `/data` backup → clear → restore → permissions and missing-`master.key` negative check)
 - Security notes: documented the five reviewed Gitleaks false positives and the `.gitleaksignore` entries

@@ -33,7 +33,7 @@
 1. 一台能运行 Docker 的主机（NAS、Linux 服务器或 Windows + Docker Desktop）。
 2. 项目仓库地址：<https://github.com/hetun925/LeePanel-Docker>。
 3. 镜像地址：`ghcr.io/hetun925/leepanel-docker`，生产建议固定版本标签，例如
-   `v1.0.25`；`latest` 只用于测试。
+   `v1.0.26`；`latest` 只用于测试。
 4. 管理员口令：只放在密码管理器或 NAS 的 `.env` 中，**不要**写进本文、Git、
    截图或聊天记录。默认管理员用户名是 `admin`；服务端也读取
    `LEEPANEL_ADMIN_USER`，但仓库默认的 Compose 文件没有把它传进容器，
@@ -85,7 +85,7 @@ LEEPANEL_COOKIE_SECURE=false
 RUST_LOG=info
 
 # 生产固定版本，便于回滚。
-LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:v1.0.25
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:v1.0.26
 ```
 
 说明：
@@ -341,7 +341,7 @@ cd /vol1/1000/docker/leepanel
 docker compose stop leepanel
 # ...打包 /data...
 
-# 修改 .env 中的 LEEPANEL_IMAGE，例如 v1.0.25
+# 修改 .env 中的 LEEPANEL_IMAGE，例如 v1.0.26
 docker compose pull
 docker compose up -d
 docker compose ps
