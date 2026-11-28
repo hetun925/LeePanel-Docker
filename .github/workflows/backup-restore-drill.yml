@@ -1,0 +1,308 @@
+name: Backup Restore Drill
+
+# Verify the documented /data backup and restore procedure against the
+# published image: stop the container, back up the volume (cold backup,
+# UPDATE-BACKUP.zh-CN.md section 2.1), restore it into a fresh volume, and
+# confirm the admin, configuration and encrypted key survive. Then restore only
+# the database and confirm encrypted credentials no longer decrypt without
+# /data/master.key. Manual trigger only; this never touches a deployed instance.
+#
+# Scope: /data backup/restore only. It does not cover the browser login page, a
+# real SSH terminal, NAS SMB/NFS mounts, reverse-proxy TLS, or upgrade/rollback
+# (see TEST-REPORT.zh-CN.md section 6 for those gaps).
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Image reference to drill"
+        required: false
+        default: "ghcr.io/hetun925/leepanel-docker:v1.0.25"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  drill:
+    name: Backup and restore /data
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ${{ inputs.image }}
+      ALPINE_IMAGE: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+      PORT: "18092"
+      VOLUME: leepanel-drill-data-${{ github.run_id }}
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Back up, restore, and verify
+        run: |
+          set -euo pipefail
+
+          SUFFIX="${GITHUB_RUN_ID}"
+          NAME="leepanel-drill-${SUFFIX}"
+          NAME_RESTORED="leepanel-drill-restored-${SUFFIX}"
+          NAME_BROKEN="leepanel-drill-broken-${SUFFIX}"
+          TMPROOT="$(mktemp -d)"
+          BACKUP_DIR="${TMPROOT}/backup"
+          KEY_DIR="${TMPROOT}/keys"
+          mkdir -p "${BACKUP_DIR}" "${KEY_DIR}"
+          KEY_FILE="${KEY_DIR}/id_ed25519"
+          KEY_BEFORE="${TMPROOT}/key-before"
+          KEY_AFTER="${TMPROOT}/key-after"
+          KEY_UPLOAD_BODY="${TMPROOT}/key-upload.json"
+          BROKEN_KEY_BODY="${TMPROOT}/broken-key.json"
+          ADMIN_PASSWORD="$(openssl rand -hex 24)"
+
+          cleanup() {
+            for name in "${NAME}" "${NAME_RESTORED}" "${NAME_BROKEN}"; do
+              docker logs "${name}" 2>&1 | tail -50 || true
+              docker rm -f "${name}" >/dev/null 2>&1 || true
+            done
+            docker volume rm "${VOLUME}" >/dev/null 2>&1 || true
+            rm -rf "${TMPROOT}"
+          }
+          trap cleanup EXIT
+
+          # seed_admin=1 starts a fresh volume and creates the first admin from
+          # LEEPANEL_ADMIN_PASSWORD. Restored volumes must start WITHOUT it:
+          # the restored database already contains the admin row, and a missing
+          # row then fails closed (auth::init exits) instead of being re-seeded,
+          # so the login below really proves the admin survived the restore.
+          start_app() {
+            local name="$1" seed_admin="${2:-0}" i
+            local -a args=(
+              -d --name "${name}"
+              -p "127.0.0.1:${PORT}:8080"
+              -e LEEPANEL_COOKIE_SECURE=false
+              -v "${VOLUME}:/data"
+            )
+            if [ "${seed_admin}" = "1" ]; then
+              args+=(-e "LEEPANEL_ADMIN_PASSWORD=${ADMIN_PASSWORD}")
+            fi
+            docker run "${args[@]}" "${IMAGE}" >/dev/null
+            for i in $(seq 1 60); do
+              if curl -fsS --max-time 5 --retry 2 --retry-connrefused --retry-delay 1 \
+                  "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+                return 0
+              fi
+              if [ "$(docker inspect --format '{{.State.Running}}' "${name}" 2>/dev/null || echo false)" != "true" ]; then
+                echo "::error::${name} exited before becoming healthy"
+                docker logs "${name}" 2>&1 | tail -50 || true
+                return 1
+              fi
+              if [ "${i}" -eq 60 ]; then
+                echo "::error::health check timed out for ${name}"
+                return 1
+              fi
+              sleep 2
+            done
+          }
+
+          login() {
+            local jar="$1" body="$2" code
+            code="$(curl -s --max-time 30 -o "${body}" -w '%{http_code}' -c "${jar}" \
+              -X POST "http://127.0.0.1:${PORT}/api/auth/login" \
+              -H 'Content-Type: application/json' \
+              -d "{\"password\":\"${ADMIN_PASSWORD}\"}")"
+            case "${code}" in
+              200|204) return 0 ;;
+              *) echo "::error::login failed (${code})"; cat "${body}"; return 1 ;;
+            esac
+          }
+
+          csrf_of() {
+            local body="$1" csrf
+            csrf="$(jq -r '.csrfToken // .csrf // empty' "${body}")"
+            if [ -z "${csrf}" ]; then
+              echo "::error::login did not return a CSRF token" >&2
+              return 1
+            fi
+            printf '%s' "${csrf}"
+          }
+
+          invoke() {
+            local jar="$1" csrf="$2" payload="$3" out="$4"
+            curl -s --max-time 30 -o "${out}" -w '%{http_code}' \
+              -b "${jar}" \
+              -X POST "http://127.0.0.1:${PORT}/api/invoke" \
+              -H 'Content-Type: application/json' \
+              -H "X-CSRF-Token: ${csrf}" \
+              -d "${payload}"
+          }
+
+          # A fresh hosted runner has none of these, but a reused or
+          # self-hosted runner may carry stale containers or a volume from an
+          # older run. Names include the run id; clean anyway.
+          for name in "${NAME}" "${NAME_RESTORED}" "${NAME_BROKEN}"; do
+            docker rm -f "${name}" >/dev/null 2>&1 || true
+          done
+          docker volume rm "${VOLUME}" >/dev/null 2>&1 || true
+
+          docker pull "${IMAGE}" >/dev/null
+          IMAGE_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}")"
+          echo "image: ${IMAGE} (${IMAGE_DIGEST})"
+
+          docker volume create "${VOLUME}" >/dev/null
+          start_app "${NAME}" 1
+          echo "baseline container healthy"
+
+          JAR="${TMPROOT}/baseline.cookies"
+          BODY="${TMPROOT}/baseline-login.json"
+          login "${JAR}" "${BODY}"
+          CSRF="$(csrf_of "${BODY}")"
+
+          OUT="${TMPROOT}/baseline-save.json"
+          SAVE_CODE="$(invoke "${JAR}" "${CSRF}" '{"command":"config_save","args":{"connection":{"id":"drill-persist","name":"drill-persist","host":"127.0.0.1","port":22,"username":"root","auth_type":"password","remember_me":false}}}' "${OUT}")"
+          if [ "${SAVE_CODE}" != "200" ]; then
+            echo "::error::config_save failed (${SAVE_CODE})"
+            cat "${OUT}"
+            exit 1
+          fi
+
+          ssh-keygen -q -t ed25519 -N '' -f "${KEY_FILE}"
+          KEY_UPLOAD_CODE="$(curl -s --max-time 30 -o "${KEY_UPLOAD_BODY}" -w '%{http_code}' \
+            -b "${JAR}" \
+            -X POST "http://127.0.0.1:${PORT}/api/keys?name=drill" \
+            -H "X-CSRF-Token: ${CSRF}" \
+            --data-binary @"${KEY_FILE}")"
+          if [ "${KEY_UPLOAD_CODE}" != "200" ]; then
+            echo "::error::key upload failed (${KEY_UPLOAD_CODE})"
+            cat "${KEY_UPLOAD_BODY}"
+            exit 1
+          fi
+          KEY_REF="$(jq -r '.ref // empty' "${KEY_UPLOAD_BODY}")"
+          case "${KEY_REF}" in
+            vault-key:*) ;;
+            *) echo "::error::key upload did not return a vault-key ref"; exit 1 ;;
+          esac
+          KEY_ID="${KEY_REF#vault-key:}"
+          KEY_BEFORE_CODE="$(curl -s --max-time 30 -o "${KEY_BEFORE}" -w '%{http_code}' \
+            -b "${JAR}" "http://127.0.0.1:${PORT}/api/keys/${KEY_ID}")"
+          if [ "${KEY_BEFORE_CODE}" != "200" ] || ! cmp -s "${KEY_BEFORE}" "${KEY_FILE}"; then
+            echo "::error::baseline key read-back failed (${KEY_BEFORE_CODE})"
+            exit 1
+          fi
+          echo "baseline: config saved, encrypted key stored and readable"
+
+          docker stop "${NAME}" >/dev/null
+          docker rm "${NAME}" >/dev/null
+
+          docker run --rm \
+            -v "${VOLUME}:/data:ro" \
+            -v "${BACKUP_DIR}:/backup" \
+            "${ALPINE_IMAGE}" sh -c 'set -eu; tar czf /backup/leepanel-data.tar.gz -C /data .'
+          BACKUP_FILE="${BACKUP_DIR}/leepanel-data.tar.gz"
+          if [ ! -s "${BACKUP_FILE}" ]; then
+            echo "::error::backup archive is missing or empty"
+            exit 1
+          fi
+          # List once into a file: piping `tar tzf` straight into `grep -q`
+          # under `pipefail` can fail spuriously when grep exits after the
+          # first match and tar then dies on SIGPIPE.
+          tar tzf "${BACKUP_FILE}" > "${BACKUP_DIR}/contents.txt"
+          # Anchor the names: data.db-wal/data.db-shm alone must not satisfy the
+          # data.db check.
+          if ! grep -Eq '(^|/)data\.db$' "${BACKUP_DIR}/contents.txt" \
+              || ! grep -Eq '(^|/)master\.key$' "${BACKUP_DIR}/contents.txt"; then
+            echo "::error::backup is missing data.db or master.key"
+            cat "${BACKUP_DIR}/contents.txt"
+            exit 1
+          fi
+          echo "backup contains data.db and master.key ($(stat -c '%s' "${BACKUP_FILE}") bytes)"
+
+          docker volume rm "${VOLUME}" >/dev/null
+          docker volume create "${VOLUME}" >/dev/null
+          docker run --rm \
+            -v "${VOLUME}:/data" \
+            -v "${BACKUP_DIR}:/backup:ro" \
+            "${ALPINE_IMAGE}" sh -c 'set -eu; tar xzf /backup/leepanel-data.tar.gz -C /data; chown -R 10001:10001 /data'
+
+          start_app "${NAME_RESTORED}"
+          JAR2="${TMPROOT}/restored.cookies"
+          BODY2="${TMPROOT}/restored-login.json"
+          login "${JAR2}" "${BODY2}"
+          CSRF2="$(csrf_of "${BODY2}")"
+
+          LIST_OUT="${TMPROOT}/restored-list.json"
+          LIST_CODE="$(invoke "${JAR2}" "${CSRF2}" '{"command":"config_list","args":{}}' "${LIST_OUT}")"
+          if [ "${LIST_CODE}" != "200" ] || ! jq -e '.data[] | select(.id == "drill-persist" and .host == "127.0.0.1" and .port == 22 and .username == "root")' "${LIST_OUT}" >/dev/null; then
+            echo "::error::config did not survive restore intact (code ${LIST_CODE})"
+            cat "${LIST_OUT}"
+            exit 1
+          fi
+
+          KEY_AFTER_CODE="$(curl -s --max-time 30 -o "${KEY_AFTER}" -w '%{http_code}' \
+            -b "${JAR2}" "http://127.0.0.1:${PORT}/api/keys/${KEY_ID}")"
+          if [ "${KEY_AFTER_CODE}" != "200" ] || ! cmp -s "${KEY_AFTER}" "${KEY_FILE}"; then
+            echo "::error::encrypted key did not survive restore (${KEY_AFTER_CODE})"
+            exit 1
+          fi
+          # /data uid is set by the chown in the documented restore step; this
+          # half proves that step ran. master.key mode 600 comes from the tar
+          # archive itself (extraction as root restores the archived mode), so
+          # it is genuine restore fidelity.
+          if ! RESTORED_KEY_MODE="$(docker exec "${NAME_RESTORED}" stat -c '%a' /data/master.key)"; then
+            echo "::error::could not stat restored /data/master.key"
+            exit 1
+          fi
+          if ! RESTORED_DATA_UID="$(docker exec "${NAME_RESTORED}" stat -c '%u' /data)"; then
+            echo "::error::could not stat restored /data"
+            exit 1
+          fi
+          if [ "${RESTORED_KEY_MODE}" != "600" ] || [ "${RESTORED_DATA_UID}" != "10001" ]; then
+            echo "::error::restored permissions are wrong (master.key=${RESTORED_KEY_MODE}, /data uid=${RESTORED_DATA_UID})"
+            exit 1
+          fi
+          echo "restored: admin login, config, encrypted key and post-chown permissions all OK"
+
+          docker stop "${NAME_RESTORED}" >/dev/null
+          docker rm "${NAME_RESTORED}" >/dev/null
+          docker volume rm "${VOLUME}" >/dev/null
+          docker volume create "${VOLUME}" >/dev/null
+          docker run --rm \
+            -v "${VOLUME}:/data" \
+            -v "${BACKUP_DIR}:/backup:ro" \
+            "${ALPINE_IMAGE}" sh -c '
+              set -eu
+              mkdir -p /tmp/restore
+              tar xzf /backup/leepanel-data.tar.gz -C /tmp/restore
+              cp /tmp/restore/data.db /data/data.db
+              if [ -f /tmp/restore/data.db-wal ]; then cp /tmp/restore/data.db-wal /data/; fi
+              if [ -f /tmp/restore/data.db-shm ]; then cp /tmp/restore/data.db-shm /data/; fi
+              chown -R 10001:10001 /data
+            '
+
+          start_app "${NAME_BROKEN}"
+          JAR3="${TMPROOT}/broken.cookies"
+          BODY3="${TMPROOT}/broken-login.json"
+          login "${JAR3}" "${BODY3}"
+          CSRF3="$(csrf_of "${BODY3}")"
+
+          BROKEN_LIST="${TMPROOT}/broken-list.json"
+          BROKEN_LIST_CODE="$(invoke "${JAR3}" "${CSRF3}" '{"command":"config_list","args":{}}' "${BROKEN_LIST}")"
+          if [ "${BROKEN_LIST_CODE}" != "200" ] || ! jq -e '.data[] | select(.id == "drill-persist" and .host == "127.0.0.1" and .port == 22 and .username == "root")' "${BROKEN_LIST}" >/dev/null; then
+            echo "::error::db-only restore did not preserve config (code ${BROKEN_LIST_CODE})"
+            cat "${BROKEN_LIST}"
+            exit 1
+          fi
+
+          KEY_BROKEN_CODE="$(curl -s --max-time 30 -o "${BROKEN_KEY_BODY}" -w '%{http_code}' \
+            -b "${JAR3}" "http://127.0.0.1:${PORT}/api/keys/${KEY_ID}")"
+          # 400 is the decrypt failure; 404 would mean the database backup did
+          # not even contain the encrypted row, which is a different (and worse)
+          # outcome than the drill is asserting. Require the stable decrypt
+          # error text so another vault/SQL 400 cannot be mistaken for it.
+          if [ "${KEY_BROKEN_CODE}" != "400" ] || ! grep -qF 'Failed to decrypt credential' "${BROKEN_KEY_BODY}"; then
+            echo "::error::expected 400 'Failed to decrypt credential' after restoring the database without master.key, got ${KEY_BROKEN_CODE}"
+            cat "${BROKEN_KEY_BODY}"
+            exit 1
+          fi
+          echo "negative check OK: database without master.key cannot decrypt (HTTP ${KEY_BROKEN_CODE})"
+          echo "backup/restore drill passed"
