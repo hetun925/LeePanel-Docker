@@ -1,9 +1,10 @@
 name: Docker Publish (GHCR)
 
 on:
+  # Publish from main only. Version tags on the image come from package.json,
+  # so a Git tag/release does not need to rebuild the same commit again.
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -88,23 +89,17 @@ jobs:
         run: |
           VERSION="$(jq -r '.version' package.json)"
           echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "major_minor=${VERSION%.*}" >> "$GITHUB_OUTPUT"
-          echo "major=${VERSION%%.*}" >> "$GITHUB_OUTPUT"
 
       - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
+          # Keep the package page to version tags only: `latest` plus the
+          # `v`-prefixed package.json version (for example v1.0.25).
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ steps.version.outputs.value }},enable={{is_default_branch}}
-            type=raw,value=${{ steps.version.outputs.major_minor }},enable={{is_default_branch}}
-            type=raw,value=${{ steps.version.outputs.major }},enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=sha,format=short
+            type=raw,value=v${{ steps.version.outputs.value }},enable={{is_default_branch}}
           labels: |
             org.opencontainers.image.title=LeePanel-Docker
             org.opencontainers.image.description=Unofficial Docker/Web port of LeePanel (SSH server management panel)

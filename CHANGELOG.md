@@ -7,14 +7,14 @@
 - 部署加固：Compose 启用只读根文件系统，仅 `/data` 持久化，`/tmp` 使用带 `noexec,nosuid,nodev` 的 tmpfs；Compose Smoke 新增只读根、`/tmp` 可写，以及上传私钥后在 `/tmp` 落盘并保持 0600 的行为断言
 - 运行时镜像默认 `TMPDIR=/tmp`（显式环境变量仍可覆盖），使临时目录位于 tmpfs
 - 文档修正：管理员口令使用 Argon2id（此前交付文档误写为 bcrypt）
-- 镜像同时发布 `1.0.25`、`1.0`、`1`、`latest` 版本标签；`1.0.24` 保持指向上一版本
+- 镜像只发布版本标签：`v1.0.25` 与 `latest`；不再发布 `sha-*`、`1.0`、`1` 等浮动标签
 
 ### English
 
 - Deployment hardening: Compose now uses a read-only root filesystem, with only `/data` persistent and `/tmp` on a `noexec,nosuid,nodev` tmpfs; Compose Smoke now asserts the read-only root, a writable `/tmp`, and that an uploaded key is materialized there with mode 0600
 - The runtime image defaults `TMPDIR` to `/tmp` (an explicit override still wins), keeping the temporary directory on the tmpfs
 - Documentation fix: admin passwords use Argon2id (the delivery doc previously said bcrypt)
-- Images are published with `1.0.25`, `1.0`, `1`, and `latest` tags; `1.0.24` still points at the previous release
+- Images now publish version tags only: `v1.0.25` and `latest`; `sha-*`, `1.0`, and `1` floating tags are no longer produced
 
 ## 1.0.24 — 2026-11-28
 

@@ -19,8 +19,8 @@ docker compose up -d
 在 `.env` 中设置：
 
 ```dotenv
-# 1.0.25 为示例；以 GHCR 实际存在的标签为准
-LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:1.0.25
+# v1.0.25 为示例；以 GHCR 实际存在的标签为准
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:v1.0.25
 ```
 
 然后：
@@ -33,8 +33,7 @@ docker compose up -d
 可用标签：
 
 - `latest`：`main` 分支最新构建；
-- `1.2.3` / `1.2` / `1`：`v1.2.3` Git 标签对应的语义化版本；
-- `sha-xxxxxxx`：某次提交的短 SHA。
+- `v1.2.3`：与 `package.json` 版本一致的固定版本标签（发布页对应同名 Git 标签/Release）；生产环境应固定该标签，便于回滚。
 
 回滚步骤：把 `LEEPANEL_IMAGE` 改回旧标签 → `docker compose pull` → `docker compose up -d`。
 数据库结构若发生不兼容变更，需同时恢复对应时间点的数据备份（见下）。
