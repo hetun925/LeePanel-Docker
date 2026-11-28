@@ -1,6 +1,6 @@
 # 功能完成度清单（原版 vs Web 版）
 
-> 截至 2026-11-28 11:25，阶段 4（认证、SSH/SFTP、浏览器终端、多会话、WS/SSH 重连、Docker 多架构构建/启动/持久化、Compose、GHCR 匿名读取、`/data` 冷备份/恢复演练已验证）。
+> 截至 2026-11-28，阶段 4（认证、SSH/SFTP、浏览器终端、多会话、WS/SSH 重连、Docker 多架构构建/启动/持久化、Compose、GHCR 匿名读取、`/data` 冷备份/恢复演练已验证）。用户已在真实飞牛 NAS 完成 v1.0.25 基础部署与 Web 访问确认（用户口述，见 TEST-REPORT §5.7）。
 > “原版”指上游桌面应用的真实实现；“Web 版”指本仓库当前的适配状态。
 > **未验证 ≠ 已完成**；SSH/SFTP 测试使用本机 `ssh2` 测试服务器（真实协议，模拟远端 shell），不是真实 Linux 主机。
 > 详情与证据见 `docs/TEST-REPORT.zh-CN.md`。
@@ -60,7 +60,8 @@
 | 其他 | 桌面上自动更新 | ✅ | ❌ | Web 用镜像更新 |
 | Docker | 镜像构建/运行 | — | ✅ | Actions 构建 amd64+arm64；两架构均启动并通过健康检查/登录/持久化（run 46098243181，v1.0.25） |
 | Docker | Compose 部署 | — | ✅ | 真实 `docker compose up -d`、healthy、登录、重启持久化通过（run 46098243181；发布镜像复验 46098996281，v1.0.25） |
-| CI | GHCR 多架构发布 | — | ✅ | `v1.0.25` + `latest`；index/两架构 manifest/config blob 可匿名读取 |
+| Docker | 真实飞牛 NAS 部署（用户验收） | — | ✅ | 用户确认 v1.0.25 GHCR 拉取、容器部署、Web 页面访问与实际运行正常；未提供截图/日志；SSH 凭据解密、备份恢复、压力测试未验证 |
+| CI | GHCR 多架构发布 | — | ✅ | `v1.0.26` + `latest`（同一 index `sha256:5484e49e…c52f7`）；两架构 manifest/config blob 可匿名读取；GitHub Release `v1.0.26` 已创建 |
 | 测试 | Rust Web 单元测试 | — | ✅ | 本机 `cargo test --features web`：93/93 |
 | 测试 | `/data` 冷备份/恢复演练 | — | ✅ | GitHub Actions 临时环境 run 46102758627；`master.key` 随备份恢复、db-only 负向 400；未覆盖 NAS 生产卷 |
 | 文档 | 部署/NAS/备份/恢复/安全 | — | 🟡 | 已编写 RECOVERY.zh-CN.md；随实现更新 |

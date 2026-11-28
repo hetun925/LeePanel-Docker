@@ -10,7 +10,7 @@
 | 项目 | LeePanel-Docker（LeePanel 的非官方 Docker/Web 适配版） |
 | 仓库 | https://github.com/hetun925/LeePanel-Docker |
 | 镜像 | `ghcr.io/hetun925/leepanel-docker:latest` |
-| 版本标签 | 每次 main 构建发布 `latest` 与 `v1.0.25`（版本取自 `package.json`）；生产环境建议固定 `v` 版本标签 |
+| 版本标签 | 每次 main 构建发布 `latest` 与 `v<package.json 版本>`（当前为 `v1.0.26`）；生产环境建议固定 `v` 版本标签 |
 | 上游项目 | [LeePanel](https://github.com/gna1280072/LeePanel)，MIT License，Copyright (c) 2026 LeePanel |
 | 许可证 | MIT；保留上游 `LICENSE`、`NOTICE` 与第三方许可证（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)） |
 | 项目性质 | 社区非官方项目，不是原作者发布的官方版本，未获原作者背书；不修改原作者仓库 |
@@ -26,6 +26,22 @@
 - 1.0.25 包含：只读根 + `/tmp` tmpfs 加固、运行时 `TMPDIR=/tmp`、管理员口令使用 Argon2id 的文档修正（此前误写为 bcrypt）、镜像标签只保留版本号
 - 备份/恢复演练：2026-11-28 在 GitHub Actions 临时环境执行 run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46102758627>，`/data` 冷备份、清空、恢复、权限与 `master.key` 负向验证全部通过；未触碰 NAS 生产数据。恢复与重建步骤见 [RECOVERY.zh-CN.md](RECOVERY.zh-CN.md)。
 - 镜像标签：`latest`、`v1.0.25`（同一 digest）；OCI 标签已验证：`org.opencontainers.image.version=1.0.25`、`revision=c06f467…`、`source=https://github.com/hetun925/LeePanel-Docker`
+- v1.0.26 发布复验（2026-11-28）：run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46115421010> 的 5 个 job 全部成功；GHCR `v1.0.26`/`latest` 指向同一 index `sha256:5484e49edc5d420bc40d57f74c8a29ab475467fe6eee68a3eacd29d9873c52f7`；OCI `version=1.0.26`、`revision=e6230c2…`；GitHub Release `v1.0.26` 已创建。arm64 在 QEMU 下验证，不是原生 arm64 硬件。
+
+#### 真实飞牛 NAS 验收（用户确认，2026-11-28）
+
+用户本人在真实飞牛 fnOS NAS 上完成 v1.0.25 部署并亲自测试，确认服务正常运行。
+按用户明确确认的范围，仅以下四项记为通过：
+
+| 验收项 | 结果 | 说明 |
+|--------|------|------|
+| v1.0.25 GHCR 镜像拉取 | ✅ 用户确认 | 真实 NAS 环境拉取成功 |
+| Docker 容器部署 | ✅ 用户确认 | 容器部署并启动 |
+| Web 页面访问 | ✅ 用户确认 | 页面可正常打开 |
+| 实际运行测试 | ✅ 用户确认 | 用户确认服务正常运行 |
+
+**证据边界**：以上为用户口述确认，未附截图/终端日志，也未由本开发机独立复现。
+SSH 凭据解密、备份恢复、压力测试未验证，不在通过范围内。
 
 镜像 index digest：
 

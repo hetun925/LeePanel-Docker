@@ -3,21 +3,23 @@
 > **重要**：本文件只记录**实际执行过**的测试。没有执行过的项目必须写“未验证”，
 > 不能用“工作流成功”“代码看起来没问题”“页面能打开”代替真实功能测试。
 >
-> 最后更新：2026-11-28 11:05（阶段 7：只读根加固合并并发布 1.0.25，镜像标签改为 v1.0.25 + latest，GitHub Release 已创建）
-> 对应镜像代码：`c06f467`
-> 镜像 index digest：`sha256:62d30b058bdd892b096b74a0e4e68125fd36da53e2db995a063e5d4b71a49102`
+> 最后更新：2026-11-28（阶段 7 后追加：用户确认在真实飞牛 NAS 完成 v1.0.25 基础部署与 Web 访问；补充 1.0.26 前端测试 26/26 与 v1.0.26 发布复验）
+> 对应镜像代码：`e6230c2`
+> 镜像 index digest：`sha256:5484e49edc5d420bc40d57f74c8a29ab475467fe6eee68a3eacd29d9873c52f7`
 
 ## 1. 当前结论
 
 - 已完成：上游源码静态审计、迁移方案、Dockerfile/Compose/.env 示例、GHCR 多架构工作流、部署/安全/备份文档、Web 前端 Tauri shim（含登录门禁与 HTTP 传输桥接）；README 中英文均已加入非官方 Web 版说明（保留上游介绍与 MIT 版权）。
-- **已执行并通过**：前端单元测试（22/22，2026-11-27 20:31、20:41、20:45、20:54、21:35）、桌面前端构建（`tsc && vite build`，20:32、20:42、21:36）、Web 前端构建（`tsc && vite build --mode web`，20:41、20:45、20:54、21:37）。Web 构建已确认不包含 `__TAURI_INTERNALS__`，且包含 `/api/transfer/db-import` 桥接；但这不证明浏览器端运行行为。
+- **已执行并通过**：前端单元测试（22/22，2026-11-27 20:31、20:41、20:45、20:54、21:35；1.0.26 追加 4 项版本说明测试后 26/26，2026-11-28 14:10）、桌面前端构建（`tsc && vite build`，20:32、20:42、21:36；1.0.26 复跑通过，2026-11-28 14:07）、Web 前端构建（`tsc && vite build --mode web`，20:41、20:45、20:54、21:37；1.0.26 复跑通过，2026-11-28 14:07）。Web 构建已确认不包含 `__TAURI_INTERNALS__`，且包含 `/api/transfer/db-import` 桥接；但这不证明浏览器端运行行为。
 - **Rust Web 测试**：`cargo test --locked --no-default-features --features web` 于 2026-11-27 21:06 由本会话独立复跑，93 passed / 0 failed；本机 MinGW 需 `RUSTFLAGS=-C link-arg=-Wl,--exclude-all-symbols` 才能链接，Linux/CI 无此问题。
 - **静态覆盖检查（本会话执行）**：`generate_handler!` 204 个命令与 `web/dispatch.rs` 204 个分支一一对应；前端 177 个 `invoke()` 命令全部有分发分支，参数名比对 0 个缺失。静态检查不证明运行行为。
 - **本机运行验证（本会话执行，2026-11-27 20:56–20:59、21:58）**：使用协作会话构建的 Windows debug 服务端 + `dist` 静态文件，在 18092 端口验证了健康检查、静态页、匿名拒绝、恶意 Origin 拒绝、登录/登出、Cookie 属性、CSRF、`config_list`、错误口令、WebSocket 握手、凭据加密落盘、进程重启后配置保留；并用 headless Chrome 158 实际打开登录页、登录进入原版 UI、刷新保持会话、退出回到登录页，0 个 JS 异常。21:58 又在 18094 端口用 Chrome 实测：杀掉服务端再重启后，页面保持登录并自动重建 WebSocket（收到新的 `web-connected`），0 个 JS 异常。详见第 5 节。
 - **SSH/SFTP/终端（本会话执行，2026-11-27 22:15–22:45）**：使用本机 Node.js `ssh2` 测试服务器（127.0.0.1:2223，独立于仓库）完成真实 SSH/SFTP 协议联调：密码登录、明文/加密私钥登录、错误私钥口令拒绝、TOFU 主机指纹确认、终端输入输出、`ssh_exec`、SFTP 列目录/读/写、HTTP 分块上传/下载、新建目录/重命名/删除、双会话输出隔离、WS 重连后 SSH 会话保持、杀掉并重启 SSH 目标后 `ssh_reconnect` 成功；并用 headless Chrome 走原版 UI 登录、点击连接、在 xterm 输入 `echo ui-terminal-ok` 并看到回显。详见第 5.4 节。
 - **Docker/GHCR（本会话执行，2026-11-28 11:00）**：Actions 构建并推送多架构镜像成功（`linux/amd64` + `linux/arm64`，index digest `sha256:62d30b05…a49102`），发布 `latest` 与 `v1.0.25` 两个标签（本版本起不再生成 `sha-*`/`1.0`/`1` 浮动标签）；内置 `Smoke test amd64`、`Smoke test arm64` 在两个架构上分别启动容器，验证 `/healthz`、登录页、匿名 API/WS 拒绝、管理员登录、镜像内 `TMPDIR=/tmp`、非 root UID 10001、`/data` 0700、`master.key` 0600、无 Docker Socket、保存配置 → 重启 → 管理员与配置仍在；`Compose smoke (amd64)` 用仓库 `docker-compose.yml` 真实 `up -d`，验证只读根、`/tmp` tmpfs、登录、CSRF、重启持久化。GHCR 包可匿名读取 `latest`/`v1.0.25` 的 manifest 与 config blob（amd64/arm64 均 200），OCI 版本/修订/源码标签已实测；GitHub Release `v1.0.25` 已创建。1.0.24 及更早镜像仍以原标签保留在 GHCR。
+- **v1.0.26 发布复验（GitHub Actions，2026-11-28 06:11–06:50 UTC）**：run 46115421010 的 5 个 job 全部成功——前端 26/26、Rust 93/93、桌面/Web 构建、多架构 buildx 构建与推送、amd64/arm64 Image Smoke、Compose smoke；GHCR `v1.0.26` 与 `latest` 指向同一 index `sha256:5484e49e…c52f7`，OCI 标签 `version=1.0.26`、`revision=e6230c2…`；GitHub Release 与标签 `v1.0.26` 已创建。arm64 仍为 QEMU 验证。
 - **语言持久化（本会话执行，2026-11-28 00:17–00:19，headless Chrome 158）**：选择简体中文后，语言写入浏览器 localStorage 与 SQLite；清除 Cookie 模拟会话失效并重新加载，登录页仍为中文；重新登录后界面保持中文，无需再次点击语言按钮（9/9 检查通过）。另用 `--lang=en-US` 的全新浏览器配置验证：SQLite 中已保存 `zh-CN` 时，英文浏览器登录后自动切换为中文（5/5 检查通过），且用户之后手动选择 English 能在刷新后保持。
-- **仍未验证**：真实 Ubuntu/Debian 主机上的业务命令（LNMP、站点、数据库、Redis、Docker、防火墙、监控等）、压缩/解压/复制/移动、chmod 的实际权限位、浏览器文件选择器上传/下载交互、100 MB 大文件/断点续传、旧库明文迁移样本。
+- **真实飞牛 NAS 验收（用户确认，2026-11-28）**：用户本人在真实飞牛 fnOS NAS 上完成 v1.0.25 的 GHCR 镜像拉取、Docker 容器部署、Web 页面访问与实际运行测试，确认服务正常运行。该结论来自用户口述确认，未提供截图/终端日志，也未由本开发机独立复现；SSH 凭据解密、备份恢复、压力测试仍未验证。详见 §5.7。
+- **仍未验证**：真实 Ubuntu/Debian 主机上的业务命令（LNMP、站点、数据库、Redis、Docker、防火墙、监控等）、压缩/解压/复制/移动、chmod 的实际权限位、浏览器文件选择器上传/下载交互、100 MB 大文件/断点续传、旧库明文迁移样本；真实 NAS 上的 SSH 凭据解密、备份恢复和压力测试也未验证。
 - 因此：**认证、SSH 连接与终端、SFTP 基础读写、多会话隔离、Docker 多架构构建/启动/持久化已有真实证据；大部分服务器管理业务模块仍不能声称通过。**
 
 ### 1.1 审计环境（本机）
@@ -43,7 +45,7 @@
 | 敏感文件 | `git ls-files` + 模式匹配 | 未跟踪 `.env`/数据库/私钥/Token |
 | 许可证 | 阅读 `LICENSE` + crates.io/npm 元数据 | 上游 MIT；主要依赖为 MIT/Apache-2.0 |
 | UI 接线 | 阅读 `ServerPanel.tsx` NAV_ITEMS | `PhpPanel`/`NginxPanel` 未接线；Redis 无恢复 |
-| 前端单元测试 | `npm test`（vitest 4.1.10） | 2026-11-27 20:31、20:41、20:45、20:54、21:35 五次，1 个文件 22/22 通过 |
+| 前端单元测试 | `npm test`（vitest 4.1.10） | 2026-11-27 20:31、20:41、20:45、20:54、21:35 五次，1 个文件 22/22 通过；2026-11-28 1.0.26 追加版本说明测试后 2 个文件 26/26 通过 |
 | 桌面前端构建 | `npm run build`（tsc + vite 8.0.16） | 2026-11-27 20:32、20:42、21:09、21:36，通过；有 chunk >500 kB 警告 |
 | Web 前端构建 | `npm run build:web`（`--mode web`） | 2026-11-27 20:41、20:45、20:54、21:09、21:37，通过；bundle 无 `__TAURI_INTERNALS__`，含 `api/transfer/db-import` |
 | Rust Web 测试 | `cargo test --locked --no-default-features --features web` | 本会话 21:06 独立复跑：93 passed / 0 failed（MinGW 需额外 RUSTFLAGS） |
@@ -83,8 +85,10 @@
 | 测试位置 | 数量 | 执行命令 | 结果 |
 |----------|-----:|----------|------|
 | `tests/i18n.test.ts` | 22 | `npm test`（2026-11-27 20:31、20:41、20:45、20:54、21:35） | ✅ 22/22 通过 |
-| 桌面前端构建 | — | `npm run build`（20:32、20:42、21:09、21:36） | ✅ 通过（仅 chunk 体积警告） |
-| Web 前端构建 | — | `npm run build:web`（20:41、20:45、20:54、21:09、21:37） | ✅ 通过（仅 chunk 体积警告；无 Tauri IPC） |
+| `tests/releaseNotes.test.ts` | 4 | `npm test`（2026-11-28 14:10，1.0.26） | ✅ 4/4 通过 |
+| 前端测试合计 | 26 | `npm test`（2026-11-28 14:10，1.0.26） | ✅ 2 个文件 26/26 通过 |
+| 桌面前端构建 | — | `npm run build`（20:32、20:42、21:09、21:36；1.0.26 于 14:07 复跑） | ✅ 通过（仅 chunk 体积警告） |
+| Web 前端构建 | — | `npm run build:web`（20:41、20:45、20:54、21:09、21:37；1.0.26 于 14:07 复跑） | ✅ 通过（仅 chunk 体积警告；无 Tauri IPC） |
 
 Rust（Web feature，协作会话已执行）：
 
@@ -285,6 +289,22 @@ head `0c81605`，镜像 `ghcr.io/hetun925/leepanel-docker:v1.0.25`（index diges
 的依赖，不覆盖浏览器 UI、真实 SSH 连接、NAS SMB/NFS、反向代理 TLS 或
 升级/回滚（见第 6 节）。这是本项目第一次实际执行恢复演练；此前只有文档与静态检查。
 
+### 5.7 真实飞牛 NAS 验收（用户确认，2026-11-28）
+
+用户本人在真实飞牛 fnOS NAS 环境完成 v1.0.25 部署并亲自测试，确认服务正常工作。
+按用户明确确认的范围，仅以下四项记为通过：
+
+| 验收项 | 结果 | 证据来源 |
+|--------|------|----------|
+| v1.0.25 GHCR 镜像拉取 | ✅ 用户确认 | 用户在真实 NAS 环境拉取 |
+| Docker 容器部署 | ✅ 用户确认 | 用户在真实 NAS 部署并启动容器 |
+| Web 页面访问 | ✅ 用户确认 | 用户确认页面可正常打开 |
+| 实际运行测试 | ✅ 用户确认 | 用户确认服务正常运行 |
+
+**证据边界**：以上四项来自用户口述确认，未附截图、终端日志或镜像 digest；
+本开发机（公司电脑）无法直连该 NAS，未独立复现。该记录不能替代独立测试。
+SSH 凭据解密、备份恢复、压力测试未验证，不得标记为通过。
+
 ## 6. 已知限制（截至本报告）
 
 - 原版 `PhpPanel`、`NginxPanel` 未接线；
@@ -300,7 +320,7 @@ head `0c81605`，镜像 `ghcr.io/hetun925/leepanel-docker:v1.0.25`（index diges
 - SSH/SFTP 端到端测试使用本机 `ssh2` 测试服务器，远端 shell 是模拟解释器；真实 Ubuntu/Debian 上的业务命令、压缩/解压/复制/移动、chmod 权限位仍未验证；
 - 浏览器文件选择器上传/下载的真实交互未用 UI 完整走通（HTTP 分块接口已单独验证）；
 - 本机无 Docker；镜像构建、双架构启动、Compose 与持久化验证均在 GitHub Actions runner 上完成，未在本机 Docker 上重复；
-- Docker/Compose 测试覆盖健康检查、认证、CSRF、非 root、文件权限、数据持久化与 GHCR 匿名读取；未覆盖真实 NAS 的 SMB/NFS 挂载、反向代理 TLS、升级回滚演练；
+- Docker/Compose 测试覆盖健康检查、认证、CSRF、非 root、文件权限、数据持久化与 GHCR 匿名读取；用户已在真实飞牛 NAS 完成 v1.0.25 基础部署与 Web 访问确认（用户口述），但 SMB/NFS 挂载、反向代理 TLS、升级回滚演练、SSH 凭据解密、备份恢复和压力测试仍未验证；
 - `LEEPANEL_TRUST_PROXY=true` 时服务端取 `X-Forwarded-For` 的第一个值；反向代理必须覆盖而不是追加该头（部署文档示例已改为 `$remote_addr`），否则登录限速可被伪造 IP 绕过；
 - 旧库明文迁移失败/中断时，`/tmp` 下的迁移快照清理路径尚未实测；容器内仅 UID 10001 可读；
 - 浏览器上传的私钥在连接时会解密到容器内 `/tmp/leepanel-keys/`（模式 0600）供 russh 读取，进程关闭/重启时清理，但 SSH 会话断开时不会立即删除；这是已知加固项，未在本期整改；
