@@ -9,6 +9,27 @@ export const CHANGELOG_URL = 'https://github.com/hetun925/LeePanel-Docker/blob/m
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: 'v1.0.28',
+    zh: [
+      '修复 AI 终端页面的“复制连接配置”按钮：现在会复制真实 endpoint、JSON-RPC 协议和 Bearer 占位符，不再永久禁用',
+      '复制内容不包含真实令牌；令牌仍只在创建时显示一次',
+      '提示文案区分“端点未就绪”和“客户端专属配置按官方文档填写”',
+      '无数据库或后端协议变更，升级继续保留现有 /data 与 master.key',
+    ],
+    zhTW: [
+      '修正 AI 終端頁面的「複製連線設定」按鈕：現在會複製真實 endpoint、JSON-RPC 協定與 Bearer 佔位符，不再永久停用',
+      '複製內容不包含真實權杖；權杖仍只在建立時顯示一次',
+      '提示文字區分「端點尚未就緒」與「客戶端專屬設定請依官方文件填寫」',
+      '無資料庫或後端協定變更，升級繼續保留現有 /data 與 master.key',
+    ],
+    en: [
+      'Fixed the AI Terminal connection copy buttons: they now copy the real endpoint, JSON-RPC protocol and a bearer placeholder instead of staying permanently disabled',
+      'The copied text never contains a real token; tokens are still shown only once at creation',
+      'The hints now distinguish "endpoint not ready" from "client-specific configuration follows the official docs"',
+      'No database or backend protocol change; upgrades keep the existing /data and master.key',
+    ],
+  },
+  {
     version: 'v1.0.27',
     zh: [
       '新增「AI 终端」页面与 MCP HTTP 端点：独立令牌、按服务器/工具授权、人工审批和执行记录',
@@ -27,24 +48,6 @@ export const RELEASE_NOTES: ReleaseNote[] = [
       'Added seven controlled SSH/Docker/system-log tools; ssh_exec is limited to fixed read-only commands and docker_restart always requires approval',
       'Fixed RSA known_hosts matching across ssh-rsa and rsa-sha2-256/512; SSH exec output now has a 2 MiB hard cap',
       'Production images keep the amd64/arm64 multi-arch build; the database schema is unchanged and upgrades keep the existing /data',
-    ],
-  },
-  {
-    version: 'v1.0.26',
-    zh: [
-      '站点卡片的域名和目录地址不再显示下划线，改为悬停高亮，界面更简洁',
-      '更新页版本说明只展示最近 2 个版本，完整历史通过“查看完整更新记录”打开',
-      '修复“查看完整更新记录”链接在 Web 版中指向当前页地址的问题',
-    ],
-    zhTW: [
-      '站點卡片的網域與目錄位址不再顯示底線，改為懸停高亮，介面更簡潔',
-      '更新頁版本說明只顯示最近 2 個版本，完整歷史透過「檢視完整更新記錄」開啟',
-      '修正「檢視完整更新記錄」連結在 Web 版中指向目前頁面位址的問題',
-    ],
-    en: [
-      'Removed underlines from site domain and root path; they now highlight on hover for a cleaner card',
-      'The Update page now shows only the two latest releases; older notes are available in the full changelog',
-      'Fixed the full-changelog link pointing at the current page URL in the web edition',
     ],
   },
 ]

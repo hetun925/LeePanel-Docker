@@ -160,6 +160,44 @@ it('approves a pending high-risk action through the backend', async () => {
   expect(invokeMock.mock.calls.some(call => call[0] === 'ai_terminal_approve')).toBe(true)
 })
 
+it('copies a real endpoint with a token placeholder from the connection buttons', async () => {
+  const writeText = vi.fn(async () => {})
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText },
+    configurable: true,
+  })
+  invokeMock.mockImplementation(async (command: string) => {
+    if (command === 'ai_terminal_status') return {
+      state: 'running', endpoint: '/api/mcp', connectedClients: 1, lastConnectionAt: null,
+      clients: [], tokens: [{
+        id: 't1', name: 'Codex', prefix: 'mcp_abc123', createdAt: '2026-11-29T00:00:00Z',
+        lastUsedAt: null, revokedAt: null, expiresAt: null,
+      }], approvals: [], executions: [],
+    }
+    if (command === 'config_list') return []
+    if (command === 'ui_state_get') return ''
+    if (command === 'ui_state_set') return null
+    return null
+  })
+  await render()
+
+  const copyButtons = Array.from(host.querySelectorAll('button'))
+    .filter(item => item.textContent?.includes('复制连接配置')) as HTMLButtonElement[]
+  expect(copyButtons).toHaveLength(4)
+  expect(copyButtons.every(item => !item.disabled)).toBe(true)
+
+  await act(async () => { copyButtons[1].click() })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+
+  expect(writeText).toHaveBeenCalled()
+  const copied = String(writeText.mock.calls[0][0])
+  expect(copied).toContain('/api/mcp')
+  expect(copied).toContain('JSON-RPC 2.0 over HTTP')
+  expect(copied).toContain('Bearer')
+  expect(copied).toContain('Codex')
+  expect(copied).not.toContain('mcp_abc123')
+})
+
 it('renders backend status, masked client configs and execution records when available', async () => {
   invokeMock.mockImplementation(async (command: string) => {
     if (command === 'ai_terminal_status') return {

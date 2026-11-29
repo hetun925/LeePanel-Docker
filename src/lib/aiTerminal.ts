@@ -192,6 +192,47 @@ export const AI_TOOL_DEFINITIONS: AiToolDefinition[] = [
   },
 ]
 
+/**
+ * Build a truthful, generic connection block for the copy buttons. It never
+ * contains a real token: the token is only shown once at creation time, so the
+ * block uses a placeholder and points the user to the client's own docs for
+ * client-specific fields.
+ */
+export function buildMcpConnectionText(
+  endpoint: string | null,
+  origin: string,
+  language: string,
+  clientName?: string,
+): string | null {
+  if (!endpoint || !endpoint.trim()) return null
+  const trimmed = endpoint.trim()
+  let absolute = trimmed
+  if (!/^https?:\/\//i.test(trimmed)) {
+    const base = origin.replace(/\/+$/, '')
+    absolute = base ? `${base}/${trimmed.replace(/^\/+/, '')}` : trimmed
+  }
+  const chinese = language.toLowerCase().startsWith('zh')
+  const name = clientName ? (chinese ? `（${clientName}）` : ` (${clientName})`) : ''
+  if (chinese) {
+    return [
+      `LeePanel MCP 连接信息${name}`,
+      `连接地址: ${absolute}`,
+      '协议: JSON-RPC 2.0 over HTTP (POST)',
+      '认证: Authorization: Bearer <你的 MCP 令牌>',
+      '',
+      '说明: 将 <你的 MCP 令牌> 替换为创建令牌时显示的明文；令牌只显示一次。具体客户端配置请按客户端官方文档填写。',
+    ].join('\n')
+  }
+  return [
+    `LeePanel MCP connection${name}`,
+    `Endpoint: ${absolute}`,
+    'Protocol: JSON-RPC 2.0 over HTTP (POST)',
+    'Authorization: Bearer <YOUR_MCP_TOKEN>',
+    '',
+    "Replace <YOUR_MCP_TOKEN> with the token shown when it was created; the token is shown only once. Client-specific configuration follows the client's own documentation.",
+  ].join('\n')
+}
+
 const BASE_CLIENTS: AiClientGuide[] = [
   {
     id: 'codex',
@@ -244,13 +285,13 @@ export const AI_PANEL_TEXT = {
   notAvailable: { zh: '—', en: '—' },
   refresh: { zh: '刷新状态', en: 'Refresh' },
   copyConfig: { zh: '复制连接配置', en: 'Copy connection config' },
-  copyUnavailable: { zh: '请先创建 MCP 令牌；客户端配置由实际客户端文档决定，本页不预置虚构参数。', en: 'Create an MCP token first. Client-specific configuration follows the real client documentation; this page does not invent parameters.' },
+  copyUnavailable: { zh: 'MCP 端点尚未就绪，无法复制。', en: 'The MCP endpoint is not ready; there is nothing to copy.' },
   copied: { zh: '已复制', en: 'Copied' },
   copyFailed: { zh: '复制失败，请手动复制。', en: 'Copy failed; copy manually.' },
   clientConnection: { zh: 'AI 客户端连接', en: 'AI client connection' },
   configPending: {
-    zh: 'MCP 使用 JSON-RPC 2.0 over HTTP。请按客户端文档填写上方真实 endpoint，并使用刚创建的 Bearer Token；本页不预置虚构的客户端参数。',
-    en: 'MCP is available as JSON-RPC 2.0 over HTTP. Use the real endpoint above and the bearer token you create; this page does not invent client-specific parameters.',
+    zh: 'MCP 使用 JSON-RPC 2.0 over HTTP。可复制通用连接信息（endpoint、协议和 Bearer 占位符）；具体客户端配置请按客户端官方文档填写。',
+    en: "MCP uses JSON-RPC 2.0 over HTTP. You can copy the generic connection info (endpoint, protocol and bearer placeholder); client-specific configuration follows the client's own documentation.",
   },
   configHidden: {
     zh: '配置已由后端生成，可能包含敏感令牌，不在页面明文展示。',

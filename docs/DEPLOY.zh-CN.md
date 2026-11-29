@@ -6,7 +6,7 @@
 >
 > 本仓库：https://github.com/hetun925/LeePanel-Docker
 > 镜像：`ghcr.io/hetun925/leepanel-docker:latest`
-> 版本标签：`v1.0.27`（与 `package.json` 一致；推送后由 GitHub Actions 发布）与 `latest`；生产环境建议固定版本标签而非 `latest`。
+> 版本标签：`v1.0.28`（与 `package.json` 一致；推送后由 GitHub Actions 发布）与 `latest`；生产环境建议固定版本标签而非 `latest`。
 >
 > **状态说明**：本文件描述的是目标部署方式。Web 服务端、登录、SSH/SFTP 等功能是否已经可用，
 > 必须查看 `docs/TEST-REPORT.zh-CN.md` 的“已验证/未验证”记录。不要把“镜像构建成功”当作功能可用。
@@ -193,8 +193,8 @@ docker compose up -d
 - 固定版本：
 
 ```dotenv
-# v1.0.27 为当前源码版本示例；请确认 GHCR 已有该标签，否则改用实际发布的版本
-LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:v1.0.27
+# v1.0.28 为当前源码版本示例；请确认 GHCR 已有该标签，否则改用实际发布的版本
+LEEPANEL_IMAGE=ghcr.io/hetun925/leepanel-docker:v1.0.28
 ```
 
 详细的备份/恢复/迁移步骤见 `docs/UPDATE-BACKUP.zh-CN.md`。

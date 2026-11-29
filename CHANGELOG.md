@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.28 — 2026-11-29
+
+### 中文
+
+- 修复 AI 终端页面的「复制连接配置」按钮：顶部按钮和 Codex / Claude Code / Other 三个客户端卡片现在会复制真实 endpoint、JSON-RPC 2.0 over HTTP 协议和 Bearer 占位符，不再永久禁用
+- 复制内容不包含真实令牌；令牌仍只在创建时显示一次，关闭后只能撤销并重新创建
+- 修正提示文案：端点未就绪时明确提示，客户端专属配置仍需按各客户端官方文档填写
+- 无数据库或后端协议变更；升级继续保留现有 `/data` 与 `master.key`
+
+### English
+
+- Fixed the AI Terminal connection copy buttons: the top button and the Codex / Claude Code / Other client cards now copy the real endpoint, the JSON-RPC 2.0 over HTTP protocol and a bearer placeholder instead of staying permanently disabled
+- The copied text never contains a real token; tokens are still shown only once at creation and must be revoked and recreated if lost
+- Corrected the hints: an unready endpoint is reported explicitly, and client-specific configuration still follows each client's official documentation
+- No database or backend protocol change; upgrades keep the existing `/data` and `master.key`
+
 ## 1.0.27 — 2026-11-29
 
 ### 中文

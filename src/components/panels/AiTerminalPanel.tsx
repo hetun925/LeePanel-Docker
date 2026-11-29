@@ -5,6 +5,7 @@ import {
   AI_PANEL_TEXT,
   AI_TOOL_DEFINITIONS,
   aiText,
+  buildMcpConnectionText,
   emptyAiTerminalSnapshot,
   fetchAiAuthorizations,
   fetchAiTerminalSnapshot,
@@ -108,7 +109,9 @@ export default function AiTerminalPanel() {
   const tokenActive = (token: AiTokenSummary) => !token.revokedAt && (!token.expiresAt || new Date(token.expiresAt).getTime() > Date.now())
   const activeTokens = snapshot.tokens.filter(tokenActive)
   const selectedToken = activeTokens.find(token => token.id === selectedTokenId) || null
-  const firstAvailableConfig = snapshot.clients.find(client => client.config)?.config || null
+  const pageOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+  const connectionInfo = buildMcpConnectionText(snapshot.endpoint, pageOrigin, language)
+  const firstAvailableConfig = snapshot.clients.find(client => client.config)?.config || connectionInfo
 
   const toggleTool = (toolId: AiToolId) => {
     setSelectedTools(previous => previous.includes(toolId)
@@ -226,7 +229,7 @@ export default function AiTerminalPanel() {
   }
 
   const copyClientConfig = (client: AiClientGuide) => {
-    void copyText(client.config)
+    void copyText(client.config || buildMcpConnectionText(snapshot.endpoint, pageOrigin, language, client.name))
   }
 
   const stateLabel = (state: AiServiceState) => {
@@ -448,7 +451,7 @@ export default function AiTerminalPanel() {
                   <div className="ai-terminal-config">
                     {client.config ? tx('configHidden') : tx('configPending')}
                   </div>
-                  <button className="btn-secondary" onClick={() => copyClientConfig(client)} disabled={!client.config} title={!client.config ? tx('copyUnavailable') : undefined}>
+                  <button className="btn-secondary" onClick={() => copyClientConfig(client)} disabled={!(client.config || connectionInfo)} title={!(client.config || connectionInfo) ? tx('copyUnavailable') : undefined}>
                     {tx('copyConfig')}
                   </button>
                 </article>
