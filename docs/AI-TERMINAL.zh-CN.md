@@ -105,14 +105,29 @@ Content-Type: application/json
 
 ## 7. 验证结果与未验证项
 
-1. **已编译验证**：`cargo check --no-default-features --features web` 通过；`cargo test --no-default-features --features web` 98/98 通过（Rust 1.100.1 GNU + LLVM-MinGW 23.1.6 MSVCRT 本地工具链）。
-2. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
-3. **未跑 NAS/生产 SSH**：已对本地 Paramiko SSH fixture 跑通 7 个工具、审批流和负向权限检查；未连接真实 NAS 或生产服务器。
+### 已验证
+
+| 检查 | 结果 |
+|---|---|
+| 前端类型检查/构建 | `npx tsc --noEmit`、`npm run build`、`npm run build:web` 通过 |
+| Rust Web 编译 | `cargo check --no-default-features --features web` 通过 |
+| Rust Web 测试 | `cargo test --no-default-features --features web` 98/98 通过 |
+| MCP Rust 测试 | `web::mcp::tests` 5/5 通过 |
+| AI 前端测试 | `tests/ai-terminal.test.tsx` 5/5 通过 |
+| 全量前端测试 | 123/130；7 项为既有 Task 4 失败（Terminal 4、HostKeysDialog 1、App 上传锁 1、Web 上传并发 1），未计为本次通过 |
+| 本地 MCP + SSH 集成 | 真实 Web 服务 + Paramiko SSH fixture：7 个工具、审批流、Token 隔离和负向检查通过 |
+| Gitleaks 8.30.1 | staged diff 与新功能 commit 0 泄漏 |
+
+### 未验证 / 限制
+
+1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
+2. **未跑 NAS/生产 SSH/Docker 镜像**：已对本地 Paramiko SSH fixture 跑通；未连接真实 NAS 或生产服务器，未构建/部署新镜像。
+3. **TLS/反向代理未验收**：本地集成使用 HTTP。
 4. **known_hosts 手动添加的 RSA 别名**：手动 `known_hosts_add` 写入 `ssh-rsa` 时，russh 在本测试环境按 `rsa-sha2-512`/`rsa-sha2-256` 匹配；集成测试额外写入了这两个别名才通过。UI 首连 TOFU 使用实际通告的 key type，手动添加场景需要按实际 key type 填写。
-5. **未做 Docker 构建/部署**：没有改生产 Compose，没有升级 NAS。
-6. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
-7. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
-8. **SSH 输出内存上限**：`ssh.rs` 的通用执行函数仍在 EOF 后截断；MCP 通过固定只读命令/行数限制降低风险，但通用函数本身尚未加读取中的硬上限。
+5. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
+6. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
+7. **SSH 输出内存上限**：`ssh.rs` 的通用执行函数仍在 EOF 后截断；MCP 通过固定只读命令/行数限制降低风险，但通用函数本身尚未加读取中的硬上限。
+8. **全局 SSH 锁**：MCP 连接期间仍可能阻塞面板其他 SSH 操作，下一阶段需要拆分连接与会话锁。
 
 ## 8. 下一阶段
 
