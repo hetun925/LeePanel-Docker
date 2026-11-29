@@ -1,7 +1,7 @@
 # AI 终端（MCP + SSH）实现说明
 
 日期：2026-11-29
-状态：**第二阶段代码已通过 Web 目标编译、Rust 单元测试和本地 MCP + SSH fixture 集成测试；已在生产 NAS 升级到 v1.0.27（AI Terminal），数据库结构未变、现有 /data 与 master.key 保留；尚未用 Codex/Claude Code 官方客户端验收。**
+状态：**第二阶段代码已通过 Web 目标编译、Rust 单元测试和本地 MCP + SSH fixture 集成测试；已在生产 NAS 升级到 v1.0.28（AI Terminal 复制按钮修复），数据库结构未变、现有 /data 与 master.key 保留；尚未用 Codex/Claude Code 官方客户端验收。**
 
 ## 1. 已实现范围
 
@@ -119,13 +119,13 @@ Content-Type: application/json
 | 全量前端测试 | 123/130；7 项为既有 Task 4 失败（Terminal 4、HostKeysDialog 1、App 上传锁 1、Web 上传并发 1），未计为本次通过 |
 | 本地 MCP + SSH 集成 | 真实 Web 服务 + Paramiko SSH fixture：7 个工具、审批流、Token 隔离和负向检查通过 |
 | RSA 别名复验（修复后） | 仅写入单一 `ssh-rsa` known_hosts 条目，russh 按 `rsa-sha2-*` 协商仍通过全部 7 个工具与审批流 |
-| NAS 生产部署 | v1.0.27 镜像 digest 与 CI 一致；`leepanel` 容器以 UID 10001 运行，只读根文件系统、`cap_drop: ALL`、`no-new-privileges`，healthcheck healthy；现有 `leepanel-data` 与 `master.key` 保留 |
+| NAS 生产部署 | v1.0.28 镜像 digest 与 CI 一致；`leepanel` 容器以 UID 10001 运行，只读根文件系统、`cap_drop: ALL`、`no-new-privileges`，healthcheck healthy；现有 `leepanel-data` 与 `master.key` 保留 |
 | Gitleaks 8.30.1 | staged diff 与新功能 commit 0 泄漏 |
 
 ### 未验证 / 限制
 
 1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
-2. **未跑生产 SSH/Docker 工具**：生产容器已升级到 v1.0.27 并通过 healthcheck；尚未在 AI Terminal 中连接真实 SSH 服务器，也未通过 MCP 对生产容器执行工具调用。
+2. **未跑生产 SSH/Docker 工具**：生产容器已升级到 v1.0.28 并通过 healthcheck；尚未在 AI Terminal 中连接真实 SSH 服务器，也未通过 MCP 对生产容器执行工具调用。
 3. **TLS/反向代理未验收**：本地集成使用 HTTP。
 4. **known_hosts RSA 别名已修复并复验**：`KnownHostsManager::find` 在精确匹配失败后按 RSA 算法族回退（`ssh-rsa` ↔ `rsa-sha2-256`/`rsa-sha2-512`），精确条目的指纹变更仍会被拒绝而不是回退。单元测试与单一 `ssh-rsa` 条目的真实 SSH 协议集成均通过；真实 NAS 主机密钥场景仍待生产验收。
 5. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
@@ -133,23 +133,25 @@ Content-Type: application/json
 7. **SSH 输出内存上限已修复**：`ssh.rs::session_exec_with_output` 在读取过程中对 stdout/stderr 各施加 2 MiB 硬上限，超限立即截断并追加 `[output truncated]`，不再依赖 EOF 后截断。已由单元测试覆盖；2 MiB 以上的真实远端大输出未做压力测试。
 8. **全局 SSH 锁**：MCP 连接期间仍可能阻塞面板其他 SSH 操作，下一阶段需要拆分连接与会话锁。
 
-## 8. 生产部署（v1.0.27，2026-11-29）
+## 8. 生产部署（v1.0.28，2026-11-29）
 
 | 项 | 值 |
 |---|---|
-| 发布提交 | `bfc851c`（main；tag `v1.0.27`） |
-| 生产镜像 | `ghcr.io/hetun925/leepanel-docker:v1.0.27`（同时 `latest`） |
-| 镜像 index digest | `sha256:948af5d37d185fa377bd239a45a40e6dfa24ad8d442e6aac5c92e69332868324` |
-| 平台 digest | amd64 `sha256:fa524527e9e43603bf2532cc209bbacf36bf29ef95f4cc237ef57b647ff70987`；arm64 `sha256:31209f2cb732bc060e72950bf0aa4a709f2eb5c5cd36a82efad1dc517910afd2` |
-| CI 运行 | GitHub Actions run `46239884002`：前端 31/31、Rust 100/100、桌面/Web 构建、多架构推送、amd64/arm64 smoke、Compose smoke 全部通过 |
+| 发布提交 | `a957768`（main；tag `v1.0.28`） |
+| 生产镜像 | `ghcr.io/hetun925/leepanel-docker:v1.0.28`（同时 `latest`） |
+| 镜像 index digest | `sha256:0a2f17dc59b2bcac2fb3fc0490112c18216f005f684b84b13f4df98280ba3f6c` |
+| 平台 digest | amd64 `sha256:4d5248add38569751109443278ef6a614c43c0f30d23ecea0cdabc48c8df61e1`；arm64 `sha256:350e5999c0d2b4c25cdb5e333e3d6dac149805b4ea4f471489e0a2795a99b341` |
+| CI 运行 | GitHub Actions run `46244885085`：前端 32/32、Rust 100/100、桌面/Web 构建、多架构推送、amd64/arm64 smoke、Compose smoke 全部通过 |
 | NAS 容器 | `leepanel`，端口 `18090` |
 | 数据卷 | `leepanel-data`（现有 `data.db` 与 `master.key` 保留，数据库结构未变） |
 | 运行状态 | `running (healthy)`，UID 10001，只读根文件系统，`cap_drop: ALL`，`no-new-privileges`，`/tmp` tmpfs，`Privileged=false` |
-| 升级备份 | `/vol1/1000/docker/leepanel/leepanel-data-20261129-pre-v1.0.27.tgz`（89,029 字节）及 `.sha256`；Compose 与 `.env` 副本同目录 |
-| 回滚 | 停止并删除新容器，`docker rename leepanel-v1.0.26-rollback leepanel` 后启动；或按恢复指南恢复 v1.0.26 |
+| 升级备份 | `/vol1/1000/docker/leepanel/leepanel-data-20261129-pre-v1.0.28.tgz`（98,065 字节）及 `.sha256`；Compose 与 `.env` 副本同目录；v1.0.27 备份仍保留 |
+| 回滚 | 停止并删除新容器，`docker rename leepanel-v1.0.27-rollback leepanel` 后启动；v1.0.26 回滚容器也仍保留；或按恢复指南恢复 |
 | 预览容器 | `leepanel-ai-terminal`（18095）已在生产验收后停止并删除；预览数据目录保留 |
 
-生产升级使用一次性的辅助容器（挂载 Docker socket）执行：停止旧容器做冷备份 → 用 v1.0.27 创建新容器（保留原环境变量、网络、数据卷和 hardening）→ 重命名旧容器为 `leepanel-v1.0.26-rollback` → 启动新容器并等待 healthcheck。`docker-compose.override.yml` 已固定 `v1.0.27` 并保留只读根/`cap_drop`/`no-new-privileges`，供后续 Compose 重建使用。
+v1.0.28 修复了「复制连接配置」按钮：顶部按钮和三个客户端卡片现在会复制真实 endpoint、JSON-RPC 2.0 over HTTP 协议和 Bearer 占位符，不再因为后端未返回客户端配置而永久禁用；复制内容不包含真实令牌。
+
+生产升级使用一次性的辅助容器（挂载 Docker socket）执行：停止旧容器做冷备份 → 用 v1.0.28 创建新容器（保留原环境变量、网络、数据卷和 hardening）→ 重命名旧容器为 `leepanel-v1.0.27-rollback` → 启动新容器并等待 healthcheck。`docker-compose.override.yml` 已固定 `v1.0.28` 并保留只读根/`cap_drop`/`no-new-privileges`，供后续 Compose 重建使用。
 
 升级后生产容器仍以 UID 10001 非 root 运行，未挂载 Docker socket，未使用 host 网络。AI Terminal 的具体协议、工具和限制见前文。
 
@@ -159,4 +161,4 @@ Content-Type: application/json
 2. 用 Codex/Claude Code 官方客户端完成 `initialize` → `tools/list` → `tools/call` 全链路，并按实际客户端文档验证配置格式。
 3. 在本地 SSH fixture 基础上补充超时、并发和已知主机指纹变更的负向测试。
 4. 补充大输出（>2 MiB）和并发/审计压力测试，确认截断标记在真实链路上可见。
-5. 对生产部署做一次独立安全复审；后续版本沿用 v1.0.27 的冷备份、回滚容器和切换流程。不得默认开放公网。
+5. 对生产部署做一次独立安全复审；后续版本沿用 v1.0.28 的冷备份、回滚容器和切换流程。不得默认开放公网。
