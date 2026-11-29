@@ -1,0 +1,181 @@
+name: AI Terminal Preview (GHCR)
+
+# Builds a preview-only image for the AI Terminal feature branch. It never
+# publishes `latest` or a version tag, so the production v1.0.26 image is not
+# touched. The NAS preview container pins the immutable digest from this run.
+on:
+  push:
+    branches: [feature/ai-terminal-mcp]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ai-terminal-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/leepanel-docker
+
+jobs:
+  test:
+    name: Unit tests and frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Frontend build (desktop, TypeScript + Vite)
+        run: npm run build
+
+      - name: Frontend build (web, Tauri shims)
+        run: npm run build:web
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Rust tests (web feature, no Tauri/GTK)
+        working-directory: src-tauri
+        run: cargo test --locked --no-default-features --features web
+
+  build:
+    name: Build and push preview image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract preview tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=ai-terminal-preview
+            type=sha,prefix=ai-terminal-,format=short
+          labels: |
+            org.opencontainers.image.title=LeePanel-Docker AI Terminal preview
+            org.opencontainers.image.description=Preview build of the AI Terminal (MCP + SSH) feature branch
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+  smoke:
+    name: Preview smoke (amd64)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Start container and verify health, auth and MCP gate
+        env:
+          IMAGE: ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          NAME="leepanel-ai-terminal-smoke"
+          PORT=18095
+          DATA_DIR="$(mktemp -d)"
+          sudo chown -R 10001:10001 "${DATA_DIR}"
+          cleanup() {
+            docker logs "${NAME}" 2>&1 | tail -80 || true
+            docker rm -f "${NAME}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          docker run -d --name "${NAME}" \
+            -p "127.0.0.1:${PORT}:8080" \
+            -e LEEPANEL_ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
+            -e LEEPANEL_COOKIE_SECURE=false \
+            -v "${DATA_DIR}:/data" \
+            "${IMAGE}"
+
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "${i}" -eq 60 ]; then
+              echo "::error::preview health check timed out"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "preview healthz OK"
+
+          curl -fsS "http://127.0.0.1:${PORT}/" | grep -q 'id="root"'
+          echo "preview index.html OK"
+
+          UID_IN_CONTAINER="$(docker exec "${NAME}" id -u)"
+          test "${UID_IN_CONTAINER}" = "10001"
+          echo "preview non-root uid OK"
+
+          MCP_ANON="$(curl -s -o /dev/null -w '%{http_code}' \
+            -X POST "http://127.0.0.1:${PORT}/api/mcp" \
+            -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"ping"}')"
+          case "${MCP_ANON}" in
+            401|403) echo "preview MCP anonymous rejected (${MCP_ANON})" ;;
+            *) echo "::error::expected 401/403 for anonymous MCP, got ${MCP_ANON}"; exit 1 ;;
+          esac
