@@ -229,8 +229,8 @@ export const AI_PANEL_TEXT = {
     en: 'Let trusted AI clients use authorized server capabilities through MCP.',
   },
   phaseNotice: {
-    zh: '第二阶段：MCP HTTP 端点、令牌、授权、审批和 SSH 工具执行已接入；Web 编译、Rust 100/100、known_hosts RSA 别名与 SSH 输出上限修复和本地 MCP+SSH 集成已通过。尚未用 Codex/Claude Code 官方客户端验收，未实现 SSE；生产 NAS 保持 v1.0.26。',
-    en: 'Phase 2: MCP HTTP endpoint, tokens, authorizations, approvals and SSH tools are wired; Web compile, Rust 100/100 tests, known_hosts RSA alias and SSH output-cap fixes, and local MCP+SSH integration passed. Official Codex/Claude Code clients are not verified; SSE is not implemented and production NAS stays on v1.0.26.',
+    zh: '第二阶段：MCP HTTP 端点、令牌、授权、审批和 SSH 工具执行已接入；Web 编译、Rust 100/100、known_hosts RSA 别名与 SSH 输出上限修复和本地 MCP+SSH 集成已通过。尚未用 Codex/Claude Code 官方客户端验收，未实现 SSE；生产升级需单独确认。',
+    en: 'Phase 2: MCP HTTP endpoint, tokens, authorizations, approvals and SSH tools are wired; Web compile, Rust 100/100 tests, known_hosts RSA alias and SSH output-cap fixes, and local MCP+SSH integration passed. Official Codex/Claude Code clients are not verified; SSE is not implemented and production promotion needs a separate confirmation.',
   },
   serviceStatus: { zh: 'MCP 服务状态', en: 'MCP service status' },
   serviceState: { zh: '运行状态', en: 'Service state' },

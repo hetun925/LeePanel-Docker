@@ -10,7 +10,7 @@
 | 项目 | LeePanel-Docker（LeePanel 的非官方 Docker/Web 适配版） |
 | 仓库 | https://github.com/hetun925/LeePanel-Docker |
 | 镜像 | `ghcr.io/hetun925/leepanel-docker:latest` |
-| 版本标签 | 每次 main 构建发布 `latest` 与 `v<package.json 版本>`（当前为 `v1.0.26`）；生产环境建议固定 `v` 版本标签 |
+| 版本标签 | 每次 main 构建发布 `latest` 与 `v<package.json 版本>`（当前为 `v1.0.27`）；生产环境建议固定 `v` 版本标签 |
 | 上游项目 | [LeePanel](https://github.com/gna1280072/LeePanel)，MIT License，Copyright (c) 2026 LeePanel |
 | 许可证 | MIT；保留上游 `LICENSE`、`NOTICE` 与第三方许可证（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)） |
 | 项目性质 | 社区非官方项目，不是原作者发布的官方版本，未获原作者背书；不修改原作者仓库 |

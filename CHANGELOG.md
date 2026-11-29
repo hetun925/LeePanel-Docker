@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.27 — 2026-11-29
+
+### 中文
+
+- 新增一级导航「AI 终端」和独立页面：MCP 状态、令牌、客户端连接说明、SSH 服务器授权、工具清单、待审批队列和执行记录
+- 新增认证的 `POST /api/mcp` JSON-RPC 2.0 端点；令牌只保存 SHA-256 哈希，按客户端、服务器和工具授权，默认 30 天过期并可撤销
+- 新增 7 个受控工具：`ssh_list_servers`、`ssh_get_status`、`ssh_exec`、`docker_list`、`docker_logs`、`docker_restart`、`system_logs`
+- `ssh_exec` 只允许固定只读命令，自由命令直接拒绝；`docker_restart` 始终需要人工审批，并在 UI 中二次确认
+- 修复 RSA known_hosts 在 `ssh-rsa` 与 `rsa-sha2-256`/`rsa-sha2-512` 之间的匹配；SSH 执行输出在读取中施加 2 MiB/流硬上限
+- 数据库结构未变；升级继续使用现有 `/data` 卷和 `master.key`，已保存的 SSH 凭据无需重新录入
+- 详见 [AI 终端实现说明](docs/AI-TERMINAL.zh-CN.md)
+
+### English
+
+- Added the first-level AI Terminal navigation and page: MCP status, tokens, client connection guidance, SSH server authorization, tool list, approval queue and execution history
+- Added the authenticated `POST /api/mcp` JSON-RPC 2.0 endpoint; tokens are stored only as SHA-256 hashes, scoped per client/server/tool, expire after 30 days by default and can be revoked
+- Added seven controlled tools: `ssh_list_servers`, `ssh_get_status`, `ssh_exec`, `docker_list`, `docker_logs`, `docker_restart`, `system_logs`
+- `ssh_exec` only accepts a fixed read-only command set and rejects free-form commands; `docker_restart` always requires human approval and a second UI confirmation
+- Fixed RSA known_hosts matching across `ssh-rsa` and `rsa-sha2-256`/`rsa-sha2-512`; SSH exec output now has a 2 MiB per-stream hard cap while reading
+- The database schema is unchanged; upgrades keep the existing `/data` volume and `master.key`, so saved SSH credentials do not need to be re-entered
+- See the [AI Terminal implementation notes](docs/AI-TERMINAL.zh-CN.md)
+
 ## 1.0.26 — 2026-11-28
 
 ### 中文

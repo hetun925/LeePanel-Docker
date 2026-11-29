@@ -9,6 +9,27 @@ export const CHANGELOG_URL = 'https://github.com/hetun925/LeePanel-Docker/blob/m
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: 'v1.0.27',
+    zh: [
+      '新增「AI 终端」页面与 MCP HTTP 端点：独立令牌、按服务器/工具授权、人工审批和执行记录',
+      '新增 7 个受控 SSH/Docker/系统日志工具；ssh_exec 仅限固定只读命令，docker_restart 必须人工审批',
+      '修复 RSA known_hosts 在 ssh-rsa 与 rsa-sha2-256/512 之间的匹配；SSH 执行输出增加 2 MiB 硬上限',
+      '生产镜像继续提供 amd64/arm64 多架构；数据库结构未变，升级保留现有 /data',
+    ],
+    zhTW: [
+      '新增「AI 終端」頁面與 MCP HTTP 端點：獨立權杖、依伺服器/工具授權、人工審批與執行記錄',
+      '新增 7 個受控 SSH/Docker/系統日誌工具；ssh_exec 僅限固定唯讀命令，docker_restart 必須人工審批',
+      '修正 RSA known_hosts 在 ssh-rsa 與 rsa-sha2-256/512 之間的匹配；SSH 執行輸出增加 2 MiB 硬上限',
+      '生產映像繼續提供 amd64/arm64 多架構；資料庫結構未變，升級保留現有 /data',
+    ],
+    en: [
+      'Added the AI Terminal page and MCP HTTP endpoint: per-client tokens, per-server/tool authorization, human approvals and execution history',
+      'Added seven controlled SSH/Docker/system-log tools; ssh_exec is limited to fixed read-only commands and docker_restart always requires approval',
+      'Fixed RSA known_hosts matching across ssh-rsa and rsa-sha2-256/512; SSH exec output now has a 2 MiB hard cap',
+      'Production images keep the amd64/arm64 multi-arch build; the database schema is unchanged and upgrades keep the existing /data',
+    ],
+  },
+  {
     version: 'v1.0.26',
     zh: [
       '站点卡片的域名和目录地址不再显示下划线，改为悬停高亮，界面更简洁',
@@ -24,27 +45,6 @@ export const RELEASE_NOTES: ReleaseNote[] = [
       'Removed underlines from site domain and root path; they now highlight on hover for a cleaner card',
       'The Update page now shows only the two latest releases; older notes are available in the full changelog',
       'Fixed the full-changelog link pointing at the current page URL in the web edition',
-    ],
-  },
-  {
-    version: 'v1.0.25',
-    zh: [
-      '部署加固：只读根文件系统，仅 /data 持久化，/tmp 使用 noexec,nosuid,nodev tmpfs',
-      '运行时镜像默认 TMPDIR=/tmp',
-      '文档修正管理员口令的说明',
-      '镜像只发布 v1.0.25 与 latest 版本标签',
-    ],
-    zhTW: [
-      '部署加固：唯讀根檔案系統，僅 /data 持久化，/tmp 使用 noexec,nosuid,nodev tmpfs',
-      '執行時映像預設 TMPDIR=/tmp',
-      '文件修正管理員口令的說明',
-      '映像只發布 v1.0.25 與 latest 版本標籤',
-    ],
-    en: [
-      'Deployment hardening: read-only root, only /data persistent, /tmp on a noexec,nosuid,nodev tmpfs',
-      'Runtime image defaults TMPDIR=/tmp',
-      'Documentation correction for the admin password description',
-      'Images publish only the v1.0.25 and latest tags',
     ],
   },
 ]

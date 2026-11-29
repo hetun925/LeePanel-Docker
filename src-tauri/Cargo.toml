@@ -1,6 +1,6 @@
 [package]
 name = "leepanel"
-version = "1.0.26"
+version = "1.0.27"
 description = "LeePanel - SSH Server Management Tool"
 authors = ["you"]
 license = ""

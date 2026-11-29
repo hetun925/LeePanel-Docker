@@ -21,7 +21,7 @@ on:
         description: "Image reference to drill"
         required: false
         # Keep in sync with DEFAULT_IMAGE in the run step.
-        default: "ghcr.io/hetun925/leepanel-docker:v1.0.26"
+        default: "ghcr.io/hetun925/leepanel-docker:v1.0.27"
 
 permissions:
   contents: read
@@ -181,7 +181,7 @@ jobs:
           docker pull "${IMAGE}" >/dev/null
           IMAGE_DIGEST="$(docker image inspect --format '{{join .RepoDigests ","}}' "${IMAGE}" 2>/dev/null || true)"
           echo "image: ${IMAGE} (${IMAGE_DIGEST:-no repo digest})"
-          DEFAULT_IMAGE="ghcr.io/hetun925/leepanel-docker:v1.0.26"
+          DEFAULT_IMAGE="ghcr.io/hetun925/leepanel-docker:v1.0.27"
           if [ "${IMAGE}" = "${DEFAULT_IMAGE}" ]; then
             echo "::warning::Using the workflow's pinned default image ${DEFAULT_IMAGE}; set the image input when drilling a newer release."
           fi

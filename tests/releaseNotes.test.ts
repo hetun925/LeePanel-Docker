@@ -6,7 +6,7 @@ import { RELEASE_NOTES, CHANGELOG_URL } from '../src/lib/releaseNotes'
 describe('release notes', () => {
   it('shows exactly the two latest versions', () => {
     expect(RELEASE_NOTES).toHaveLength(2)
-    expect(RELEASE_NOTES.map((release) => release.version)).toEqual(['v1.0.26', 'v1.0.25'])
+    expect(RELEASE_NOTES.map((release) => release.version)).toEqual(['v1.0.27', 'v1.0.26'])
   })
 
   it('has Simplified, Traditional and English notes for each release', () => {

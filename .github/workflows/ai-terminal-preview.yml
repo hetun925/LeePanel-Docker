@@ -1,7 +1,7 @@
 name: AI Terminal Preview (GHCR)
 
 # Builds a preview-only image for the AI Terminal feature branch. It never
-# publishes `latest` or a version tag, so the production v1.0.26 image is not
+# publishes `latest` or a version tag, so the production version image is not
 # touched. The NAS preview container pins the immutable digest from this run.
 on:
   push:
