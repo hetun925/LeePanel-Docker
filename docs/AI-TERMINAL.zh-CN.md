@@ -1,0 +1,123 @@
+# AI 终端（MCP + SSH）实现说明
+
+日期：2026-11-29
+状态：**第二阶段代码已通过 Web 目标编译、Rust 单元测试和本地 MCP + SSH fixture 集成测试；尚未用 Codex/Claude Code 官方客户端验收，未部署 NAS。**
+
+## 1. 已实现范围
+
+- 前端一级导航「AI 终端」及独立页面：状态、令牌、客户端连接说明、SSH 授权、工具清单、待审批队列、执行记录。
+- 后端 MCP 端点：`POST /api/mcp`，JSON-RPC 2.0 over HTTP，协议版本声明 `2024-11-05`。
+- 独立 Bearer Token：创建时只返回一次明文，服务端只保存 SHA-256 哈希；默认 30 天过期，支持撤销。
+- 服务器/工具授权：按 **MCP Token** 隔离，只保存服务器 ID、工具、命令策略、审批开关和过期时间，不保存 SSH 凭据。
+- 工具执行：`ssh_list_servers`、`ssh_get_status`、`ssh_exec`、`docker_list`、`docker_logs`、`docker_restart`、`system_logs`。
+- 人工审批：`ssh_exec` 在 `approval-required` 策略下、以及 `docker_restart` 始终进入待审批队列；`docker_restart` 在 UI 中需要二次点击确认；批准后重试同一调用才执行。
+- 审计与执行记录：写入现有 `op_log`，并在面板中保留最近 200 条执行记录；命令/结果经过基础脱敏。
+- 限流与边界：每 Token 每分钟 60 次、最多 2 个并发、SSH 连接 20 秒、命令最长 60 秒、命令 8 KiB、输出 64 KiB。
+- 安全边界：不返回 SSH 密码、私钥、passphrase 或 MCP Token；Token 不写日志；SSH 凭据继续走现有 vault/加密机制。
+
+## 2. 后端文件与路由
+
+| 路径 | 作用 |
+| --- | --- |
+| `src-tauri/src/web/mcp.rs` | Token、授权、审批、MCP JSON-RPC、工具执行、限流、审计 |
+| `src-tauri/src/web/mod.rs` | 注册 `/api/mcp` 路由并初始化 MCP 启动时间 |
+| `src-tauri/src/web/dispatch.rs` | 面板使用的 `ai_terminal_*` 命令 |
+
+面板命令：
+
+```text
+ai_terminal_status                 读取 MCP 状态、令牌、待审批、执行记录
+ai_terminal_create_token           创建一次性 Token
+ai_terminal_revoke_token           撤销 Token
+ai_terminal_approve                批准待审批操作
+ai_terminal_deny                   拒绝待审批操作
+ai_terminal_authorizations_get     读取授权
+ai_terminal_authorizations_set     保存授权
+```
+
+## 3. 存储
+
+没有新增数据库表，复用现有 `settings` 表：
+
+| 键 | 内容 |
+| --- | --- |
+| `mcp.tokens.v1` | Token 记录（含 SHA-256 哈希、前缀、时间、撤销状态） |
+| `mcp.authorizations.v1` | 服务器/工具授权 |
+| `mcp.approvals.v1` | 待审批/已审批操作（10 分钟过期） |
+| `mcp.executions.v1` | 最近 200 条执行记录 |
+
+授权记录包含 `tokenId`，`tools/list`、`ssh_list_servers` 和每个工具调用都只匹配当前 Bearer Token 的授权；不同客户端可以配置不同的服务器/工具集合。
+
+## 4. MCP 协议
+
+客户端请求：
+
+```http
+POST /api/mcp
+Authorization: Bearer <token>
+Content-Type: application/json
+```
+
+支持的方法：
+
+- `initialize`
+- `notifications/initialized`
+- `ping`
+- `tools/list`
+- `tools/call`
+
+`tools/list` 只返回当前 Token 的授权集合中存在的工具。`tools/call` 返回 MCP `content` 数组；待审批时返回：
+
+```json
+{
+  "status": "pending_approval",
+  "approvalId": "...",
+  "message": "Human approval is required. Approve it in LeePanel AI Terminal, then retry the same tool call."
+}
+```
+
+批准后在面板中点击「批准」，客户端用完全相同的参数重试；服务端比对工具、服务器和参数哈希后才执行，并把审批标记为 used。
+
+## 5. 工具与策略
+
+| 工具 | 参数 | 风险 | 审批 |
+| --- | --- | --- | --- |
+| `ssh_list_servers` | 无 | 只读 | 否 |
+| `ssh_get_status` | `serverId` | 只读 | 否 |
+| `ssh_exec` | `serverId`, `command`, `timeoutSec?` | 只读命令 | 默认是；只允许内置只读命令，自由命令拒绝 |
+| `docker_list` | `serverId` | 只读 | 否 |
+| `docker_logs` | `serverId`, `container`, `tail?` | 只读 | 否 |
+| `docker_restart` | `serverId`, `container` | 高风险 | 始终是 |
+| `system_logs` | `serverId`, `lines?` | 只读 | 否 |
+
+`read-only` / `allowlist` 当前只允许 `uptime`、`df -h`、`free -m`、`uname -a`、`whoami`、`id`、`cat /etc/os-release`、`docker ps`、`docker ps -a`。更高阶的命令白名单需要后端配置和测试，不能用前端拼接。
+
+## 6. 安全边界
+
+- `/api/mcp` 需要 Bearer Token；没有 Token 的请求返回 401。
+- Token 只保存 SHA-256 哈希；明文只在创建响应中出现一次。
+- 每个 Token 每分钟 60 次、最多 2 个并发；超时和输出有上限。
+- SSH 连接复用现有 `SshManager`、vault 加密、known_hosts/TOFU 校验和 sudo 模型。
+- 首次连接的未知主机密钥不会在 MCP 后台静默信任；连接会超时失败，需先在 LeePanel UI 中完成首次信任。
+- `ssh_exec` 不是自由 shell：只允许 `uptime`、`df -h`、`free -m`、`uname -a`、`whoami`、`id`、`cat /etc/os-release`、`docker ps`、`docker ps -a` 等固定只读命令；自由命令直接拒绝。`auth_mode=sudo` 的连接在 MCP 中禁用，避免 sudo 密码经 stdin 泄露。
+- `docker_restart` 始终需要审批；容器名经过 `permissions::validate_container_name`。
+- 执行记录和审计中的命令/结果做基础脱敏，但日志内容本身仍可能包含敏感信息，必须继续按最小权限和审批策略使用。
+
+## 7. 验证结果与未验证项
+
+1. **已编译验证**：`cargo check --no-default-features --features web` 通过；`cargo test --no-default-features --features web` 98/98 通过（Rust 1.100.1 GNU + LLVM-MinGW 23.1.6 MSVCRT 本地工具链）。
+2. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
+3. **未跑 NAS/生产 SSH**：已对本地 Paramiko SSH fixture 跑通 7 个工具、审批流和负向权限检查；未连接真实 NAS 或生产服务器。
+4. **known_hosts 手动添加的 RSA 别名**：手动 `known_hosts_add` 写入 `ssh-rsa` 时，russh 在本测试环境按 `rsa-sha2-512`/`rsa-sha2-256` 匹配；集成测试额外写入了这两个别名才通过。UI 首连 TOFU 使用实际通告的 key type，手动添加场景需要按实际 key type 填写。
+5. **未做 Docker 构建/部署**：没有改生产 Compose，没有升级 NAS。
+6. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
+7. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
+8. **SSH 输出内存上限**：`ssh.rs` 的通用执行函数仍在 EOF 后截断；MCP 通过固定只读命令/行数限制降低风险，但通用函数本身尚未加读取中的硬上限。
+
+## 8. 下一阶段
+
+1. 在 CI 复用同一 Web 编译和测试命令，形成可重复的 Linux 构建证据。
+2. 用 Codex/Claude Code 官方客户端完成 `initialize` → `tools/list` → `tools/call` 全链路，并按实际客户端文档验证配置格式。
+3. 在本地 SSH fixture 基础上补充超时、输出上限、并发和已知主机变更的负向测试。
+4. 为通用 `ssh.rs` 执行增加读取中的输出上限，并补并发/审计测试。
+5. 安全复审后再构建镜像和部署 NAS；不得默认开放公网。

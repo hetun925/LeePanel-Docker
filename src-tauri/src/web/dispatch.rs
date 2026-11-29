@@ -17,6 +17,8 @@ use crate::ssh::SshManager;
 use crate::tunnel::TunnelManager;
 use crate::{ssl_cert, DbPool, HostKeyPending, WebContext};
 
+use super::mcp;
+
 fn take<T: DeserializeOwned>(map: &Map<String, Value>, key: &str) -> Result<T, String> {
     let camel = camel_case(key);
     let value = map.get(key).or_else(|| map.get(&camel)).cloned();
@@ -243,6 +245,9 @@ pub async fn dispatch(ctx: &WebContext, command: &str, args: Value) -> Result<Va
         }
         "ui_state_get" => {
             let arg0: String = take(&map, "key")?;
+            if arg0.starts_with("mcp.") {
+                return Err("MCP state is managed by dedicated ai_terminal_* endpoints".to_string());
+            }
             let result = commands::fb::ui_state_get(ctx.app.state::<DbPool>(), &arg0);
             let result = result?;
             serde_json::to_value(result).map_err(|e| format!("serialize result: {}", e))
@@ -250,6 +255,9 @@ pub async fn dispatch(ctx: &WebContext, command: &str, args: Value) -> Result<Va
         "ui_state_set" => {
             let arg0: String = take(&map, "key")?;
             let arg1: String = take(&map, "value")?;
+            if arg0.starts_with("mcp.") {
+                return Err("MCP state is managed by dedicated ai_terminal_* endpoints".to_string());
+            }
             let result = commands::fb::ui_state_set(ctx.app.state::<DbPool>(), &arg0, &arg1);
             let result = result?;
             serde_json::to_value(result).map_err(|e| format!("serialize result: {}", e))
@@ -1512,6 +1520,28 @@ pub async fn dispatch(ctx: &WebContext, command: &str, args: Value) -> Result<Va
             let result = commands::tunnel::tunnel_update_note(ctx.app.state::<Arc<AsyncMutex<TunnelManager>>>(), ctx.app.state::<DbPool>(), arg0, arg1).await;
             let result = result?;
             serde_json::to_value(result).map_err(|e| format!("serialize result: {}", e))
+        }
+        "ai_terminal_status" => mcp::status(ctx),
+        "ai_terminal_create_token" => {
+            let name: String = take(&map, "name")?;
+            mcp::create_token(ctx, &name)
+        }
+        "ai_terminal_revoke_token" => {
+            let id: String = take(&map, "id")?;
+            mcp::revoke_token(ctx, &id)
+        }
+        "ai_terminal_approve" => {
+            let id: String = take(&map, "id")?;
+            mcp::decide_approval(ctx, &id, true)
+        }
+        "ai_terminal_deny" => {
+            let id: String = take(&map, "id")?;
+            mcp::decide_approval(ctx, &id, false)
+        }
+        "ai_terminal_authorizations_get" => mcp::list_authorizations(ctx),
+        "ai_terminal_authorizations_set" => {
+            let authorizations: Value = take(&map, "authorizations")?;
+            mcp::set_authorizations(ctx, authorizations)
         }
         "open_data_dir" => Err("该功能在 Web 版由浏览器下载实现，请通过前端桥接调用".to_string()),
         "server_save_db_backup_to_local" => Err("该功能在 Web 版由浏览器下载实现，请通过前端桥接调用".to_string()),

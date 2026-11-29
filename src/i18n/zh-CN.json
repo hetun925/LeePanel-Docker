@@ -153,6 +153,7 @@
   "nav": {
     "dashboard": "仪表盘",
     "terminal": "终端",
+    "aiTerminal": "AI 终端",
     "files": "文件",
     "installLnmp": "安装 LNMP",
     "software": "软件",

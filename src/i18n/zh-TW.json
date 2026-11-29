@@ -153,6 +153,7 @@
   "nav": {
     "dashboard": "儀表板",
     "terminal": "終端機",
+    "aiTerminal": "AI 終端",
     "files": "檔案",
     "installLnmp": "安裝 LNMP",
     "software": "軟體",

@@ -3,6 +3,7 @@ import { invoke } from '../sudoPrompt'
 import { useTranslation } from 'react-i18next'
 import { open } from '@tauri-apps/plugin-shell'
 import Dashboard from './panels/Dashboard'
+import AiTerminalPanel from './panels/AiTerminalPanel'
 import NginxPanel from './panels/NginxPanel'
 // ponytail: PhpPanel not yet wired up
 // import PhpPanel from './panels/PhpPanel'
@@ -26,7 +27,7 @@ import type { TerminalHandle } from './Terminal'
 import QuickCommandsBar from './QuickCommandsBar'
 import FileBrowser, { type FileBrowserHandle } from './FileBrowser'
 
-type PanelSection = 'dashboard' | 'terminal' | 'files' | 'software' | 'nginx' | 'php' | 'sites' | 'logs' | 'ssl' | 'monitor' | 'firewall' | 'port' | '2fa' | 'tunnel' | 'bbr' | 'docker' | 'database' | 'redis' | 'update' | 'settings' | 'discussions'
+type PanelSection = 'dashboard' | 'terminal' | 'ai' | 'files' | 'software' | 'nginx' | 'php' | 'sites' | 'logs' | 'ssl' | 'monitor' | 'firewall' | 'port' | '2fa' | 'tunnel' | 'bbr' | 'docker' | 'database' | 'redis' | 'update' | 'settings' | 'discussions'
 
 interface AppSettings {
   auto_reconnect: boolean
@@ -60,6 +61,7 @@ interface ServerPanelProps {
 const NAV_ITEMS: { key: PanelSection; labelKey: string; icon: string }[] = [
   { key: 'dashboard', labelKey: 'nav.dashboard', icon: '📊' },
   { key: 'terminal', labelKey: 'nav.terminal', icon: '💻' },
+  { key: 'ai', labelKey: 'nav.aiTerminal', icon: '🤖' },
   { key: 'files', labelKey: 'nav.files', icon: '📂' },
   // { key: 'install', labelKey: 'nav.installLnmp', icon: '📦' },
   { key: 'software', labelKey: 'nav.software', icon: '🧩' },
@@ -160,6 +162,8 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
     switch (activeSection) {
       case 'dashboard':
         return <Dashboard sessionId={sessionId} onNavigate={handleNavigate} />
+      case 'ai':
+        return <AiTerminalPanel />
       case 'nginx':
         return <NginxPanel sessionId={sessionId} />
       // case 'php':
@@ -207,8 +211,8 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
             className={`sp-nav-item ${activeSection === item.key ? 'active' : ''}`}
             onClick={() => {
               if (item.key === 'discussions') { open('https://github.com/hetun925/LeePanel-Docker/discussions'); return }
-              // ponytail: no session → toast hint instead of disabling nav items
-              if (!sessionId) { onShowToast?.(`⚠ ${t('common.connectFirst')}`); return }
+              // AI 终端只做页面/接口预留，不需要已连接的 SSH 会话；其余页面仍要求连接。
+              if (!sessionId && item.key !== 'ai') { onShowToast?.(`⚠ ${t('common.connectFirst')}`); return }
               setActiveSection(item.key)
             }}
           >

@@ -25,6 +25,7 @@ mod api;
 pub mod auth;
 mod dispatch;
 pub mod keys;
+pub(crate) mod mcp;
 mod transfer;
 mod ws;
 
@@ -157,6 +158,7 @@ async fn run_async() -> Result<(), String> {
         .map_err(|e| format!("Failed to create data dir {}: {}", data_dir.display(), e))?;
 
     crate::vault::init(&data_dir).map_err(|e| format!("Credential vault init failed: {}", e))?;
+    mcp::init();
 
     let db: DbPool = Arc::new(
         crate::db::init_db().map_err(|e| format!("Database init failed: {}", e))?,
@@ -246,6 +248,7 @@ async fn run_async() -> Result<(), String> {
     });
 
     let invoke_route = post(api::invoke).layer(DefaultBodyLimit::max(2 * 1024 * 1024));
+    let mcp_route = post(mcp::handler).layer(DefaultBodyLimit::max(1024 * 1024));
     let key_route = post(transfer::upload_key).layer(DefaultBodyLimit::max(MAX_KEY_BYTES));
     let upload_route = post(transfer::upload_chunk).layer(DefaultBodyLimit::max(MAX_CHUNK_BYTES));
     let db_import_route =
@@ -256,6 +259,7 @@ async fn run_async() -> Result<(), String> {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
         .route("/invoke", invoke_route)
+        .route("/mcp", mcp_route)
         .route("/ws", get(ws::handler))
         .route("/transfer/upload", upload_route)
         .route("/transfer/download", get(transfer::download_file))

@@ -153,6 +153,7 @@
   "nav": {
     "dashboard": "Tableau de bord",
     "terminal": "Terminal",
+    "aiTerminal": "Terminal IA",
     "files": "Fichiers",
     "installLnmp": "Installer LNMP",
     "software": "Logiciels",

@@ -153,6 +153,7 @@
   "nav": {
     "dashboard": "Панель управления",
     "terminal": "Терминал",
+    "aiTerminal": "ИИ-терминал",
     "files": "Файлы",
     "installLnmp": "Установить LNMP",
     "software": "ПО",

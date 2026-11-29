@@ -153,6 +153,7 @@
   "nav": {
     "dashboard": "ダッシュボード",
     "terminal": "ターミナル",
+    "aiTerminal": "AIターミナル",
     "files": "ファイル",
     "installLnmp": "LNMP インストール",
     "software": "ソフトウェア",

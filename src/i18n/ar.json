@@ -153,6 +153,7 @@
   "nav": {
     "dashboard": "لوحة التحكم",
     "terminal": "الطرفية",
+    "aiTerminal": "طرفية الذكاء الاصطناعي",
     "files": "الملفات",
     "installLnmp": "تثبيت LNMP",
     "software": "البرمجيات",
