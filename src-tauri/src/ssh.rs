@@ -12,6 +12,11 @@ use crate::db::KnownHostsManager;
 use crate::tunnel::TunnelManager;
 use crate::{DbPool, HostKeyPending};
 
+/// Hard cap for each captured exec stream. The MCP layer applies its own
+/// smaller output limit; this bound protects every caller from unbounded
+/// remote output while still leaving room for normal log/status reads.
+const MAX_EXEC_STREAM_BYTES: usize = 2 * 1024 * 1024;
+
 // ===== SSH Response Cache =====
 
 /// ponytail: in-memory cache for SSH responses, avoids redundant round-trips.
@@ -148,7 +153,7 @@ impl HostKeyVerifier {
             Some(k) if k.fingerprint == fingerprint => {
                 // ✅ Already trusted and unchanged — silent pass
                 let guard = conn.lock().unwrap();
-                let _ = KnownHostsManager::touch(&guard, &host, &key_type, now);
+                let _ = KnownHostsManager::touch(&guard, &host, &k.key_type, now);
                 Ok(true)
             }
             Some(_) => {
@@ -2027,6 +2032,25 @@ pub async fn session_exec_channel(
     Ok((channel, needs_sudo))
 }
 
+fn append_bounded_output(buffer: &mut String, data: &[u8], cap: usize, truncated: &mut bool) {
+    let text = String::from_utf8_lossy(data);
+    let remaining = cap.saturating_sub(buffer.len());
+    if text.len() <= remaining {
+        buffer.push_str(&text);
+        return;
+    }
+    let mut cut = remaining;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    buffer.push_str(&text[..cut]);
+    if !*truncated {
+        buffer.push_str("
+[output truncated]");
+        *truncated = true;
+    }
+}
+
 pub async fn session_exec_with_output(
     session: &SshSession,
     cmd: &str,
@@ -2076,6 +2100,8 @@ pub async fn session_exec_with_output(
 
     let mut stdout = String::new();
     let mut stderr = String::new();
+    let mut stdout_truncated = false;
+    let mut stderr_truncated = false;
     let mut exit_code: i32 = -1;
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
 
@@ -2084,11 +2110,11 @@ pub async fn session_exec_with_output(
             msg = channel.wait() => {
                 match msg {
                     Some(ChannelMsg::Data { data }) => {
-                        stdout.push_str(&String::from_utf8_lossy(&data));
+                        append_bounded_output(&mut stdout, &data, MAX_EXEC_STREAM_BYTES, &mut stdout_truncated);
                     }
                     Some(ChannelMsg::ExtendedData { data, ext }) => {
                         if ext == 1 {
-                            stderr.push_str(&String::from_utf8_lossy(&data));
+                            append_bounded_output(&mut stderr, &data, MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                         }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
@@ -2301,6 +2327,19 @@ mod tests {
     fn parse_curl_progress_no_percent() {
         assert_eq!(parse_curl_progress("downloading..."), None);
         assert_eq!(parse_curl_progress(""), None);
+    }
+
+    #[test]
+    fn exec_output_capture_is_bounded() {
+        let mut buf = String::new();
+        let mut truncated = false;
+        append_bounded_output(&mut buf, b"abcdefghij", 5, &mut truncated);
+        assert_eq!(buf, "abcde
+[output truncated]");
+        assert!(truncated);
+        append_bounded_output(&mut buf, b"more", 5, &mut truncated);
+        assert_eq!(buf, "abcde
+[output truncated]");
     }
 
     // ===== SshCache =====

@@ -111,7 +111,9 @@ Content-Type: application/json
 |---|---|
 | 前端类型检查/构建 | `npx tsc --noEmit`、`npm run build`、`npm run build:web` 通过 |
 | Rust Web 编译 | `cargo check --no-default-features --features web` 通过 |
-| Rust Web 测试 | `cargo test --no-default-features --features web` 98/98 通过 |
+| Rust Web 测试 | `cargo test --no-default-features --features web` 100/100 通过 |
+| known_hosts RSA 别名 | `known_hosts_rsa_algorithm_aliases_share_the_trusted_key` 通过：`ssh-rsa` 与 `rsa-sha2-256`/`rsa-sha2-512` 共享同一可信指纹，精确条目优先 |
+| SSH 输出硬上限 | `exec_output_capture_is_bounded` 通过：stdout/stderr 各限制 2 MiB，超限截断并标记 |
 | MCP Rust 测试 | `web::mcp::tests` 5/5 通过 |
 | AI 前端测试 | `tests/ai-terminal.test.tsx` 5/5 通过 |
 | 全量前端测试 | 123/130；7 项为既有 Task 4 失败（Terminal 4、HostKeysDialog 1、App 上传锁 1、Web 上传并发 1），未计为本次通过 |
@@ -123,16 +125,16 @@ Content-Type: application/json
 1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
 2. **未跑 NAS/生产 SSH/Docker 镜像**：已对本地 Paramiko SSH fixture 跑通；未连接真实 NAS 或生产服务器，未构建/部署新镜像。
 3. **TLS/反向代理未验收**：本地集成使用 HTTP。
-4. **known_hosts 手动添加的 RSA 别名**：手动 `known_hosts_add` 写入 `ssh-rsa` 时，russh 在本测试环境按 `rsa-sha2-512`/`rsa-sha2-256` 匹配；集成测试额外写入了这两个别名才通过。UI 首连 TOFU 使用实际通告的 key type，手动添加场景需要按实际 key type 填写。
+4. **known_hosts RSA 别名已修复**：`KnownHostsManager::find` 在精确匹配失败后按 RSA 算法族回退（`ssh-rsa` ↔ `rsa-sha2-256`/`rsa-sha2-512`），精确条目的指纹变更仍会被拒绝而不是回退。已由单元测试覆盖；手工添加单一 `ssh-rsa` 记录的集成场景仍需在真实 NAS 上复验。
 5. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
 6. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
-7. **SSH 输出内存上限**：`ssh.rs` 的通用执行函数仍在 EOF 后截断；MCP 通过固定只读命令/行数限制降低风险，但通用函数本身尚未加读取中的硬上限。
+7. **SSH 输出内存上限已修复**：`ssh.rs::session_exec_with_output` 在读取过程中对 stdout/stderr 各施加 2 MiB 硬上限，超限立即截断并追加 `[output truncated]`，不再依赖 EOF 后截断。已由单元测试覆盖；2 MiB 以上的真实远端大输出未做压力测试。
 8. **全局 SSH 锁**：MCP 连接期间仍可能阻塞面板其他 SSH 操作，下一阶段需要拆分连接与会话锁。
 
 ## 8. 下一阶段
 
 1. 在 CI 复用同一 Web 编译和测试命令，形成可重复的 Linux 构建证据。
 2. 用 Codex/Claude Code 官方客户端完成 `initialize` → `tools/list` → `tools/call` 全链路，并按实际客户端文档验证配置格式。
-3. 在本地 SSH fixture 基础上补充超时、输出上限、并发和已知主机变更的负向测试。
-4. 为通用 `ssh.rs` 执行增加读取中的输出上限，并补并发/审计测试。
+3. 在本地 SSH fixture 基础上补充超时、并发和已知主机指纹变更的负向测试。
+4. 补充大输出（>2 MiB）和并发/审计压力测试，确认截断标记在真实链路上可见。
 5. 安全复审后再构建镜像和部署 NAS；不得默认开放公网。

@@ -1067,8 +1067,24 @@ pub struct KnownHost {
 pub struct KnownHostsManager;
 
 impl KnownHostsManager {
-    /// Look up a trusted key for (host, key_type). Returns None if never seen.
+    /// Look up a trusted key for (host, key_type). RSA host keys can be
+    /// negotiated under `ssh-rsa`, `rsa-sha2-256` or `rsa-sha2-512`; they share
+    /// the same public key and fingerprint, so try the compatible aliases when
+    /// no exact entry exists. An exact entry always wins (including a changed
+    /// fingerprint, which the caller must reject rather than fall back).
     pub fn find(conn: &SqliteConn, host: &str, key_type: &str) -> Option<KnownHost> {
+        if let Some(found) = Self::find_exact(conn, host, key_type) {
+            return Some(found);
+        }
+        let aliases: &[&str] = match key_type {
+            "rsa-sha2-512" | "rsa-sha2-256" => &["ssh-rsa"],
+            "ssh-rsa" => &["rsa-sha2-512", "rsa-sha2-256"],
+            _ => &[],
+        };
+        aliases.iter().find_map(|alias| Self::find_exact(conn, host, alias))
+    }
+
+    fn find_exact(conn: &SqliteConn, host: &str, key_type: &str) -> Option<KnownHost> {
         let mut stmt = conn.prepare(
             "SELECT host, key_type, fingerprint, first_seen, last_seen FROM known_hosts WHERE host = ?1 AND key_type = ?2"
         ).ok()?;
@@ -1396,6 +1412,18 @@ mod tests {
         let kh = KnownHostsManager::find(&conn, "host1", "ssh-ed25519").unwrap();
         assert_eq!(kh.last_seen, 2000);
         assert_eq!(kh.first_seen, 1000); // first_seen preserved
+    }
+
+    #[test]
+    fn known_hosts_rsa_algorithm_aliases_share_the_trusted_key() {
+        let conn = test_conn();
+        KnownHostsManager::insert(&conn, "host1", "ssh-rsa", "RSAFP", "blob", 1000).unwrap();
+        assert_eq!(KnownHostsManager::find(&conn, "host1", "rsa-sha2-512").unwrap().fingerprint, "RSAFP");
+        assert_eq!(KnownHostsManager::find(&conn, "host1", "rsa-sha2-256").unwrap().fingerprint, "RSAFP");
+        KnownHostsManager::insert(&conn, "host2", "rsa-sha2-512", "RSA2FP", "blob", 1000).unwrap();
+        assert_eq!(KnownHostsManager::find(&conn, "host2", "ssh-rsa").unwrap().fingerprint, "RSA2FP");
+        // Non-RSA key types remain exact.
+        assert!(KnownHostsManager::find(&conn, "host1", "ssh-ed25519").is_none());
     }
 
     #[test]
