@@ -60,7 +60,7 @@ jobs:
         run: cargo test --locked --no-default-features --features web
 
   build:
-    name: Build and push preview image
+    name: Build and push preview image (amd64)
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -98,13 +98,15 @@ jobs:
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Build and push (linux/amd64, linux/arm64)
+      - name: Build and push (linux/amd64)
         id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
+          # The preview target is the x86_64 fnOS NAS. The production
+          # docker-publish workflow keeps building amd64 and arm64.
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

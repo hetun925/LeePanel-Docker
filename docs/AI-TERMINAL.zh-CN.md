@@ -118,6 +118,7 @@ Content-Type: application/json
 | AI 前端测试 | `tests/ai-terminal.test.tsx` 5/5 通过 |
 | 全量前端测试 | 123/130；7 项为既有 Task 4 失败（Terminal 4、HostKeysDialog 1、App 上传锁 1、Web 上传并发 1），未计为本次通过 |
 | 本地 MCP + SSH 集成 | 真实 Web 服务 + Paramiko SSH fixture：7 个工具、审批流、Token 隔离和负向检查通过 |
+| RSA 别名复验（修复后） | 仅写入单一 `ssh-rsa` known_hosts 条目，russh 按 `rsa-sha2-*` 协商仍通过全部 7 个工具与审批流 |
 | Gitleaks 8.30.1 | staged diff 与新功能 commit 0 泄漏 |
 
 ### 未验证 / 限制
@@ -125,7 +126,7 @@ Content-Type: application/json
 1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
 2. **未跑 NAS/生产 SSH/Docker 镜像**：已对本地 Paramiko SSH fixture 跑通；未连接真实 NAS 或生产服务器，未构建/部署新镜像。
 3. **TLS/反向代理未验收**：本地集成使用 HTTP。
-4. **known_hosts RSA 别名已修复**：`KnownHostsManager::find` 在精确匹配失败后按 RSA 算法族回退（`ssh-rsa` ↔ `rsa-sha2-256`/`rsa-sha2-512`），精确条目的指纹变更仍会被拒绝而不是回退。已由单元测试覆盖；手工添加单一 `ssh-rsa` 记录的集成场景仍需在真实 NAS 上复验。
+4. **known_hosts RSA 别名已修复并复验**：`KnownHostsManager::find` 在精确匹配失败后按 RSA 算法族回退（`ssh-rsa` ↔ `rsa-sha2-256`/`rsa-sha2-512`），精确条目的指纹变更仍会被拒绝而不是回退。单元测试与单一 `ssh-rsa` 条目的真实 SSH 协议集成均通过；真实 NAS 主机密钥场景仍待生产验收。
 5. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
 6. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
 7. **SSH 输出内存上限已修复**：`ssh.rs::session_exec_with_output` 在读取过程中对 stdout/stderr 各施加 2 MiB 硬上限，超限立即截断并追加 `[output truncated]`，不再依赖 EOF 后截断。已由单元测试覆盖；2 MiB 以上的真实远端大输出未做压力测试。
