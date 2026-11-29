@@ -1,7 +1,7 @@
 # AI 终端（MCP + SSH）实现说明
 
 日期：2026-11-29
-状态：**第二阶段代码已通过 Web 目标编译、Rust 单元测试和本地 MCP + SSH fixture 集成测试；尚未用 Codex/Claude Code 官方客户端验收，未部署 NAS。**
+状态：**第二阶段代码已通过 Web 目标编译、Rust 单元测试和本地 MCP + SSH fixture 集成测试；已在 NAS 部署独立预览容器（非生产 v1.0.26），生产容器未升级；尚未用 Codex/Claude Code 官方客户端验收。**
 
 ## 1. 已实现范围
 
@@ -119,12 +119,13 @@ Content-Type: application/json
 | 全量前端测试 | 123/130；7 项为既有 Task 4 失败（Terminal 4、HostKeysDialog 1、App 上传锁 1、Web 上传并发 1），未计为本次通过 |
 | 本地 MCP + SSH 集成 | 真实 Web 服务 + Paramiko SSH fixture：7 个工具、审批流、Token 隔离和负向检查通过 |
 | RSA 别名复验（修复后） | 仅写入单一 `ssh-rsa` known_hosts 条目，russh 按 `rsa-sha2-*` 协商仍通过全部 7 个工具与审批流 |
+| NAS 独立预览部署 | 镜像 digest 与 CI 一致；容器 `leepanel-ai-terminal` 以 UID 10001 运行并通过 healthcheck；生产 `leepanel:v1.0.26` 未改动 |
 | Gitleaks 8.30.1 | staged diff 与新功能 commit 0 泄漏 |
 
 ### 未验证 / 限制
 
 1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
-2. **未跑 NAS/生产 SSH/Docker 镜像**：已对本地 Paramiko SSH fixture 跑通；未连接真实 NAS 或生产服务器，未构建/部署新镜像。
+2. **未跑生产 SSH/Docker 工具**：已在 NAS 部署独立预览容器并验证 healthcheck；预览中未连接真实生产 SSH 服务器，也未对生产容器执行工具调用。
 3. **TLS/反向代理未验收**：本地集成使用 HTTP。
 4. **known_hosts RSA 别名已修复并复验**：`KnownHostsManager::find` 在精确匹配失败后按 RSA 算法族回退（`ssh-rsa` ↔ `rsa-sha2-256`/`rsa-sha2-512`），精确条目的指纹变更仍会被拒绝而不是回退。单元测试与单一 `ssh-rsa` 条目的真实 SSH 协议集成均通过；真实 NAS 主机密钥场景仍待生产验收。
 5. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
@@ -132,10 +133,28 @@ Content-Type: application/json
 7. **SSH 输出内存上限已修复**：`ssh.rs::session_exec_with_output` 在读取过程中对 stdout/stderr 各施加 2 MiB 硬上限，超限立即截断并追加 `[output truncated]`，不再依赖 EOF 后截断。已由单元测试覆盖；2 MiB 以上的真实远端大输出未做压力测试。
 8. **全局 SSH 锁**：MCP 连接期间仍可能阻塞面板其他 SSH 操作，下一阶段需要拆分连接与会话锁。
 
-## 8. 下一阶段
+## 8. 独立预览部署（2026-11-29）
+
+| 项 | 值 |
+|---|---|
+| 功能分支 | `feature/ai-terminal-mcp` |
+| 预览镜像 | `ghcr.io/hetun925/leepanel-docker:ai-terminal-022b78b` |
+| 镜像 digest | `sha256:ffbec2e2e530ba7e5bf9b036afb27072d48556fc2bc5bcac37df7170d2c7d654` |
+| CI 运行 | GitHub Actions run `46237400202`（测试、amd64 构建、smoke 全部通过） |
+| NAS 容器 | `leepanel-ai-terminal`（ID `1d6a4ba0...`） |
+| 访问端口 | `18095`（生产 `leepanel` 使用 `18090`） |
+| 数据目录 | `/vol1/1000/docker/leepanel-ai-terminal/data`（全新数据库，UID 10001） |
+| 运行状态 | `running`，healthcheck `healthy`，重启策略 `always` |
+| 生产状态 | `leepanel:v1.0.26` 仍在 18090 运行，Compose、数据卷、数据库均未修改 |
+
+预览容器由 `fnos-cli docker container create` 创建，因此没有启用生产 Compose 的只读根文件系统（`ReadonlyRootfs=false`）和 `cap_drop: ALL`；它仍以 UID 10001 非 root 运行，`Privileged=false`，使用 bridge 网络，未挂载 Docker socket，也未使用 host 网络。预览管理员口令由部署者单独保存在开发机，不写入仓库。预览未接入 fnOS 反向代理，默认仅局域网访问，不应将 18095 直接暴露到公网。
+
+回滚：停止并删除 `leepanel-ai-terminal` 容器即可；生产容器和 `v1.0.26` 镜像不受影响。预览镜像和数据目录保留供排查，确认不需要后再由用户决定清理。
+
+## 9. 下一阶段
 
 1. 在 CI 复用同一 Web 编译和测试命令，形成可重复的 Linux 构建证据。
 2. 用 Codex/Claude Code 官方客户端完成 `initialize` → `tools/list` → `tools/call` 全链路，并按实际客户端文档验证配置格式。
 3. 在本地 SSH fixture 基础上补充超时、并发和已知主机指纹变更的负向测试。
 4. 补充大输出（>2 MiB）和并发/审计压力测试，确认截断标记在真实链路上可见。
-5. 安全复审后再构建镜像和部署 NAS；不得默认开放公网。
+5. 对预览容器做安全复审；需要生产发布时，另行确定版本号、切换窗口和回滚方案。不得默认开放公网。
