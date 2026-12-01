@@ -930,8 +930,7 @@ mod tests {
             app,
             data_dir: PathBuf::from("."),
         };
-        std::env::set_var("LEEPANEL_ADMIN_PASSWORD", "TestAdminPass123!");
-        let auth = auth::init(db, false).expect("auth init");
+        let auth = auth::init_with_password(db, false, "TestAdminPass123!").expect("auth init");
         let web_sessions = Arc::new(WebSessionRegistry::with_ttls(detach_ttl, idle_ttl));
         Arc::new(AppState {
             ctx,

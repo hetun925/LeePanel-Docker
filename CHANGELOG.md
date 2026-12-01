@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.29 — 2026-12-01
+
+### 中文
+
+- 修复 Web 端 SSH 页面刷新后连接断开的问题：新增按 Web 登录会话（`token_hash`）隔离的 `WebSessionRegistry`、256 KiB UTF-8 安全有序输出回放缓冲、交互 Shell 存活检测与空闲/分离超时回收；刷新浏览器自动附着原存活 Shell，不新建重复连接、不保存 SSH 凭据、不重放命令，主动断开或登出后不恢复
+- 优化 AI 终端执行结果展示：拆分摘要（`mcp.executions.v1`）与按需详情（`mcp.execution_details.v1` / `ai_terminal_execution_get`），默认展示错误优先的简短摘要并支持展开/收起；后端施加独立 UTF-8 安全上限（stdout 32 KiB、stderr 32 KiB、error 4 KiB），区分 stdout/stderr/退出码/截断状态且不伪造退出码 0，同时修复多 Token 同服务器授权互相覆盖问题
+- 全面加固 AI 终端 / MCP 7 个工具与安全边界：严格校验参数对象并拒绝额外字段和 `-` 开头容器名选项注入；审批哈希改为绑定工具名、字段名、规范化值与目标服务器并支持单次消费防重放；支持令牌撤销后轮换及审批联动失效；严格校验 RFC3339 有效期、`ssh_list_servers` 显式授权与异常出口统一脱敏；MCP SSH 握手与断连移出全局 `ssh_mgr` 锁外执行，命令超时覆盖完整探测/开通道/读取过程
+- CI 工作流调整：`main` 分支 push 仅运行单元测试与构建检查，GHCR 多架构镜像构建与推送改为仅在 `main` 上通过 `workflow_dispatch` 手动触发；无数据库结构变更，升级继续保留现有 `/data` 与 `master.key`
+
+### English
+
+- Fixed Web SSH sessions disconnecting on page reload: added login-session-isolated (`token_hash`) `WebSessionRegistry`, a bounded 256 KiB UTF-8-safe sequenced output replay buffer, interactive shell liveness tracking, and idle/detached session reaping; browser refresh reattaches the existing live shell without duplicating connections, storing SSH credentials, or re-running commands, and never restores after manual disconnect or logout
+- Improved AI Terminal execution output display: split concise error-first summaries (`mcp.executions.v1`) from on-demand details (`mcp.execution_details.v1` / `ai_terminal_execution_get`) with expand/collapse UI; enforced separate UTF-8-safe backend caps (32 KiB stdout, 32 KiB stderr, 4 KiB error), separated stdout/stderr/exit code/truncation without fabricating exit code 0, and fixed multi-token per-server authorization overwrites
+- Hardened the AI Terminal / MCP server and all seven tools: strict argument validation rejecting extra fields and leading-`-` container option injection; approval hashes bound to tool, field names, normalized values, and server target with single-use replay protection; token rotation after revocation with cascading approval invalidation; strict RFC3339 expiry checks, explicit `ssh_list_servers` grant enforcement, and unified redaction on all error paths; moved MCP SSH handshake/disconnect outside the global `ssh_mgr` lock and applied end-to-end exec deadlines
+- Updated CI workflow: pushes to `main` run tests and builds only, while GHCR multi-arch image publication requires manual `workflow_dispatch` on `refs/heads/main`; no database schema change, upgrades keep existing `/data` and `master.key`
+
 ## 1.0.28 — 2026-11-29
 
 ### 中文

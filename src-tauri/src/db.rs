@@ -29,8 +29,12 @@ pub fn db_path() -> PathBuf {
 
 /// Initialize the database and create tables if needed.
 pub fn init_db() -> Result<Mutex<SqliteConn>, String> {
-    let path = db_path();
-    let conn = SqliteConn::open(&path)
+    init_db_at(&db_path())
+}
+
+/// Initialize a SQLite database at an explicit path and create tables if needed.
+pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
+    let conn = SqliteConn::open(path)
         .map_err(|e| format!("Failed to open SQLite DB: {}", e))?;
 
     // Enable WAL mode for better concurrency

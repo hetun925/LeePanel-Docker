@@ -330,8 +330,6 @@ struct RunningWebServer {
     _task: tokio::task::JoinHandle<()>,
 }
 
-static AUTH_INIT_ENV_LOCK: StdMutex<()> = StdMutex::new(());
-
 async fn start_web_server(static_dir: PathBuf) -> RunningWebServer {
     let data_dir = std::env::temp_dir().join(format!("leepanel-itest-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -339,19 +337,8 @@ async fn start_web_server(static_dir: PathBuf) -> RunningWebServer {
     mcp::init();
 
     let admin_password = format!("Adm!{}", uuid::Uuid::new_v4());
-    let (db, auth) = {
-        let _guard = AUTH_INIT_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_data_dir = std::env::var_os("LEEPANEL_DATA_DIR");
-        std::env::set_var("LEEPANEL_DATA_DIR", &data_dir);
-        let db = Arc::new(crate::db::init_db().unwrap());
-        match prev_data_dir {
-            Some(v) => std::env::set_var("LEEPANEL_DATA_DIR", v),
-            None => std::env::remove_var("LEEPANEL_DATA_DIR"),
-        }
-        std::env::set_var("LEEPANEL_ADMIN_PASSWORD", &admin_password);
-        let auth = auth::init(db.clone(), false).unwrap();
-        (db, auth)
-    };
+    let db = Arc::new(crate::db::init_db_at(&data_dir.join("data.db")).unwrap());
+    let auth = auth::init_with_password(db.clone(), false, &admin_password).unwrap();
     let ssh_mgr = Arc::new(AsyncMutex::new(SshManager::new()));
     let tunnel_mgr = Arc::new(AsyncMutex::new(TunnelManager::new()));
     let host_key_pending: HostKeyPending = Arc::new(StdMutex::new(HashMap::new()));

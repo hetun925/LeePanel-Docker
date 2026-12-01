@@ -123,6 +123,23 @@ fn read_admin_password() -> Option<String> {
 }
 
 pub fn init(db: DbPool, cookie_secure: bool) -> Result<Arc<Auth>, String> {
+    init_inner(db, cookie_secure, None)
+}
+
+#[cfg(test)]
+pub fn init_with_password(
+    db: DbPool,
+    cookie_secure: bool,
+    initial_password: &str,
+) -> Result<Arc<Auth>, String> {
+    init_inner(db, cookie_secure, Some(initial_password))
+}
+
+fn init_inner(
+    db: DbPool,
+    cookie_secure: bool,
+    password_override: Option<&str>,
+) -> Result<Arc<Auth>, String> {
     let dummy_hash = hash_password(&random_token())?;
     let session_ttl_secs = std::env::var("LEEPANEL_SESSION_HOURS")
         .ok()
@@ -161,11 +178,14 @@ pub fn init(db: DbPool, cookie_secure: bool) -> Result<Arc<Auth>, String> {
             .map_err(|e| format!("Failed to inspect admin users: {}", e))?;
 
         if count == 0 {
-            let password = read_admin_password().ok_or_else(|| {
-                "首次启动必须设置环境变量 LEEPANEL_ADMIN_PASSWORD（或 LEEPANEL_ADMIN_PASSWORD_FILE）。\
-                 该密码只用于创建首个管理员，之后不会再次读取。"
-                    .to_string()
-            })?;
+            let password = password_override
+                .map(str::to_string)
+                .or_else(read_admin_password)
+                .ok_or_else(|| {
+                    "首次启动必须设置环境变量 LEEPANEL_ADMIN_PASSWORD（或 LEEPANEL_ADMIN_PASSWORD_FILE）。\
+                     该密码只用于创建首个管理员，之后不会再次读取。"
+                        .to_string()
+                })?;
             if password.chars().count() < MIN_ADMIN_PASSWORD_LEN {
                 return Err(format!(
                     "LEEPANEL_ADMIN_PASSWORD 至少需要 {} 个字符",
