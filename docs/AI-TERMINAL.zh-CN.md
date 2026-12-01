@@ -1,7 +1,7 @@
 # AI 终端（MCP + SSH）实现说明
 
-日期：2026-11-29
-状态：**第二阶段代码已通过 Web 目标编译、Rust 单元测试和本地 MCP + SSH fixture 集成测试；已在生产 NAS 升级到 v1.0.28（AI Terminal 复制按钮修复），数据库结构未变、现有 /data 与 master.key 保留；尚未用 Codex/Claude Code 官方客户端验收。**
+日期：2026-12-01
+状态：**已完成 SSH 会话刷新恢复、AI 终端结果摘要/折叠与按需详情、以及 MCP 7 工具/Token/审批/审计全面加固；本地通过全部前端单测（64/64）、Rust Web 单测与真实 SSH2 集成测试（120/120）及无头 Chrome 浏览器刷新恢复 E2E 验收；本次修复尚未构建 GHCR 镜像或部署到生产 NAS，数据库结构未变；尚未用 Codex/Claude Code 官方客户端验收。**
 
 ## 1. 已实现范围
 
@@ -11,8 +11,8 @@
 - 服务器/工具授权：按 **MCP Token** 隔离，只保存服务器 ID、工具、命令策略、审批开关和过期时间，不保存 SSH 凭据。
 - 工具执行：`ssh_list_servers`、`ssh_get_status`、`ssh_exec`、`docker_list`、`docker_logs`、`docker_restart`、`system_logs`。
 - 人工审批：`ssh_exec` 在 `approval-required` 策略下、以及 `docker_restart` 始终进入待审批队列；`docker_restart` 在 UI 中需要二次点击确认；批准后重试同一调用才执行。
-- 审计与执行记录：写入现有 `op_log`，并在面板中保留最近 200 条执行记录；命令/结果经过基础脱敏。
-- 限流与边界：每 Token 每分钟 60 次、最多 2 个并发、SSH 连接 20 秒、命令最长 60 秒、命令 8 KiB、输出 64 KiB。
+- 审计与执行记录：写入现有 `op_log`，面板默认展示精简结果摘要（错误优先，stdout/stderr/退出码/截断标记分离），完整详情按需通过 `ai_terminal_execution_get` 展开与收起；后端对单次执行施加独立 UTF-8 安全字节上限（stdout 32 KiB、stderr 32 KiB、error 4 KiB），所有工具响应、异常出口、摘要、详情与审计均经统一脱敏。
+- 限流与边界：每 Token 每分钟 60 次、最多 2 个并发、SSH 连接 20 秒（握手不持有全局 `ssh_mgr` 锁）、命令最长 60 秒（含 sudo 探测/通道打开/读取总截止时间）、命令 8 KiB、工具输出分流限额（stdout 32 KiB + stderr 32 KiB + error 4 KiB）。
 - 安全边界：不返回 SSH 密码、私钥、passphrase 或 MCP Token；Token 不写日志；SSH 凭据继续走现有 vault/加密机制。
 
 ## 2. 后端文件与路由
@@ -26,13 +26,14 @@
 面板命令：
 
 ```text
-ai_terminal_status                 读取 MCP 状态、令牌、待审批、执行记录
+ai_terminal_status                 读取 MCP 状态、令牌、待审批、执行记录摘要
+ai_terminal_execution_get          按执行 ID 按需读取单条受限且脱敏后的完整详情
 ai_terminal_create_token           创建一次性 Token
-ai_terminal_revoke_token           撤销 Token
-ai_terminal_approve                批准待审批操作
+ai_terminal_revoke_token           撤销 Token（同时使关联待审批/已审批记录失效）
+ai_terminal_approve                批准待审批操作（校验令牌、授权与目标服务器未漂移）
 ai_terminal_deny                   拒绝待审批操作
 ai_terminal_authorizations_get     读取授权
-ai_terminal_authorizations_set     保存授权
+ai_terminal_authorizations_set     保存授权（校验 RFC3339 有效期并覆盖权威服务器主机/用户名）
 ```
 
 ## 3. 存储
@@ -41,10 +42,11 @@ ai_terminal_authorizations_set     保存授权
 
 | 键 | 内容 |
 | --- | --- |
-| `mcp.tokens.v1` | Token 记录（含 SHA-256 哈希、前缀、时间、撤销状态） |
+| `mcp.tokens.v1` | Token 记录（含 SHA-256 哈希、前缀、时间、撤销状态；撤销后支持轮换） |
 | `mcp.authorizations.v1` | 服务器/工具授权 |
-| `mcp.approvals.v1` | 待审批/已审批操作（10 分钟过期） |
-| `mcp.executions.v1` | 最近 200 条执行记录 |
+| `mcp.approvals.v1` | 待审批/已审批操作（10 分钟过期，单次消费防重放） |
+| `mcp.executions.v1` | 最近 200 条执行记录摘要（不含大体积 stdout/stderr） |
+| `mcp.execution_details.v1` | 对应执行记录的按需详情（stdout/stderr/error 各自脱敏与限额） |
 
 授权记录包含 `tokenId`，`tools/list`、`ssh_list_servers` 和每个工具调用都只匹配当前 Bearer Token 的授权；不同客户端可以配置不同的服务器/工具集合。
 
@@ -105,33 +107,27 @@ Content-Type: application/json
 
 ## 7. 验证结果与未验证项
 
-### 已验证
+### 已验证（2026-12-01 修复复验）
 
 | 检查 | 结果 |
 |---|---|
-| 前端类型检查/构建 | `npx tsc --noEmit`、`npm run build`、`npm run build:web` 通过 |
-| Rust Web 编译 | `cargo check --no-default-features --features web` 通过 |
-| Rust Web 测试 | `cargo test --no-default-features --features web` 100/100 通过 |
-| known_hosts RSA 别名 | `known_hosts_rsa_algorithm_aliases_share_the_trusted_key` 通过：`ssh-rsa` 与 `rsa-sha2-256`/`rsa-sha2-512` 共享同一可信指纹，精确条目优先 |
-| SSH 输出硬上限 | `exec_output_capture_is_bounded` 通过：stdout/stderr 各限制 2 MiB，超限截断并标记 |
-| MCP Rust 测试 | `web::mcp::tests` 5/5 通过 |
-| AI 前端测试 | `tests/ai-terminal.test.tsx` 5/5 通过 |
-| 全量前端测试 | 123/130；7 项为既有 Task 4 失败（Terminal 4、HostKeysDialog 1、App 上传锁 1、Web 上传并发 1），未计为本次通过 |
-| 本地 MCP + SSH 集成 | 真实 Web 服务 + Paramiko SSH fixture：7 个工具、审批流、Token 隔离和负向检查通过 |
-| RSA 别名复验（修复后） | 仅写入单一 `ssh-rsa` known_hosts 条目，russh 按 `rsa-sha2-*` 协商仍通过全部 7 个工具与审批流 |
-| NAS 生产部署 | v1.0.28 镜像 digest 与 CI 一致；`leepanel` 容器以 UID 10001 运行，只读根文件系统、`cap_drop: ALL`、`no-new-privileges`，healthcheck healthy；现有 `leepanel-data` 与 `master.key` 保留 |
-| Gitleaks 8.30.1 | staged diff 与新功能 commit 0 泄漏 |
+| 前端类型检查/构建 | `npx tsc --noEmit`、`npm run build`、`npm run build:web` 全部通过 |
+| AI 前端测试 | `tests/ai-terminal.test.tsx` 19/19 通过（摘要/展开收起/详情加载/脱敏/授权隔离） |
+| 全量前端测试 | `npm test` 7 个测试文件、64/64 通过（含 `ssh-recovery`、`web-events`、`web-core`、`ssh-recovery-hook`、`ai-terminal`、`i18n`、`releaseNotes`） |
+| Rust Web 编译 | `cargo check --locked --no-default-features --features web` 及 `--bins` 通过 |
+| Rust Web 测试（含真实 SSH2 集成） | `cargo test --lib --locked --no-default-features --features web` 120/120 通过（含 `web::mcp::tests` 17 项、`web::sessions::tests` 7 项、`web::integration_tests` 2 项真实回环 SSH2 E2E） |
+| 无头 Chrome 浏览器刷新恢复 + AI 终端 E2E | `LEEPANEL_CHROME_E2E=1` 运行通过：真实登录 → 连接回环 SSH2 → 执行命令 → 浏览器 `Page.reload()` 自动恢复同一交互 Shell → 再次执行命令成功（服务端计数器证实 `run_once_count=1` 且未新建额外 SSH/PTY/Shell） → 主动断开后刷新不恢复 → AI 终端摘要与按需展开/收起验证通过 |
+| Gitleaks 8.30.1 | 全量 Git 历史（385 commits）与新增/修改源码、测试、文档目录均 0 泄漏（未修改 `.gitleaksignore`） |
+| 历史 NAS 生产部署（v1.0.28） | 生产环境仍停留在 v1.0.28；本次修复未构建 GHCR 镜像、未部署 NAS、未触碰生产数据 |
 
 ### 未验证 / 限制
 
-1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 initialize、tools/list、tools/call；尚未验证官方客户端的实际 MCP 配置格式。
-2. **未跑生产 SSH/Docker 工具**：生产容器已升级到 v1.0.28 并通过 healthcheck；尚未在 AI Terminal 中连接真实 SSH 服务器，也未通过 MCP 对生产容器执行工具调用。
-3. **TLS/反向代理未验收**：本地集成使用 HTTP。
-4. **known_hosts RSA 别名已修复并复验**：`KnownHostsManager::find` 在精确匹配失败后按 RSA 算法族回退（`ssh-rsa` ↔ `rsa-sha2-256`/`rsa-sha2-512`），精确条目的指纹变更仍会被拒绝而不是回退。单元测试与单一 `ssh-rsa` 条目的真实 SSH 协议集成均通过；真实 NAS 主机密钥场景仍待生产验收。
-5. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
-6. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
-7. **SSH 输出内存上限已修复**：`ssh.rs::session_exec_with_output` 在读取过程中对 stdout/stderr 各施加 2 MiB 硬上限，超限立即截断并追加 `[output truncated]`，不再依赖 EOF 后截断。已由单元测试覆盖；2 MiB 以上的真实远端大输出未做压力测试。
-8. **全局 SSH 锁**：MCP 连接期间仍可能阻塞面板其他 SSH 操作，下一阶段需要拆分连接与会话锁。
+1. **未用 Codex/Claude Code 官方客户端验收**：已用本地 HTTP JSON-RPC MCP 客户端完成 `initialize`、`tools/list`、`tools/call` 全链路；尚未验证官方客户端的实际 MCP 配置格式。
+2. **本次修复尚未部署生产**：GHCR 镜像构建工作流已调整为 `main` push 仅执行测试、镜像构建/推送仅由 `workflow_dispatch` 手动触发；尚未构建新镜像或升级生产 NAS。
+3. **TLS/反向代理未验收**：本地集成与无头 Chrome E2E 使用回环 HTTP。
+4. **传输仅为 JSON 响应**：未实现 SSE/streaming 事件；若客户端只接受 SSE，需要在下一阶段补齐或确认其 HTTP JSON 支持。
+5. **客户端配置未预置**：页面只显示真实 endpoint 和一次性 Token，不伪造 Codex/Claude Code 的配置字段；下一阶段按各客户端实际文档生成并验证。
+6. **全局 SSH 锁阻塞已解除**：MCP `connect_server` / `disconnect_server` 已改为锁外执行握手与断连，并由并发回归测试 `connect_server_does_not_hold_global_ssh_lock_during_handshake` 验证；高并发多服务器压测仍可在后续补充。
 
 ## 8. 生产部署（v1.0.28，2026-11-29）
 

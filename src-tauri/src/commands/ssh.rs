@@ -326,8 +326,8 @@ pub async fn ssh_upload_files_batch(ssh_mgr: crate::runtime::State<'_, Arc<Async
     for h in handles {
         match h.await {
             Ok(Ok(())) => success += 1,
-            Ok(Err(e)) => { let _ = app.emit("upload-file-error", serde_json::json!({"error": e})); }
-            Err(e) => { let _ = app.emit("upload-file-error", serde_json::json!({"error": e.to_string()})); }
+            Ok(Err(e)) => { let _ = app.emit("upload-file-error", serde_json::json!({"sessionId": session_id, "error": e})); }
+            Err(e) => { let _ = app.emit("upload-file-error", serde_json::json!({"sessionId": session_id, "error": e.to_string()})); }
         }
     }
     Ok(success)

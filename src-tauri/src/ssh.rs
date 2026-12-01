@@ -275,6 +275,16 @@ pub struct SshSession {
     /// 终端 sudo 凭证缓存 ts 有效）。true 时 sudo 命令走 `sudo -n` 免密路径，
     /// 不弹窗；ts 过期后 sudo -n 失败会自动重置为 false 并回退密码弹窗。
     pub sudo_nopass: Arc<std::sync::atomic::AtomicBool>,
+    /// Interactive shell liveness flag. Flipped to `false` as soon as the shell
+    /// channel closes, EOFs, or fails to send, so recovery never returns a dead
+    /// session as connected.
+    pub alive: Arc<AtomicBool>,
+}
+
+impl SshSession {
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
 }
 
 /// Controls pause/stop for active file transfers (save-to-local).
@@ -499,6 +509,8 @@ impl SshManager {
 
         let handle = Arc::new(Mutex::new(sh));
         let handle_for_task = handle.clone();
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive_for_task = alive.clone();
 
         let sid = session_id.clone();
         let ah = app_handle.clone();
@@ -519,6 +531,7 @@ impl SshManager {
                                 );
                             }
                             Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => {
+                                alive_for_task.store(false, Ordering::SeqCst);
                                 let _ = ah.emit("ssh-disconnected", serde_json::json!({
                                     "sessionId": sid,
                                     "reason": "Connection lost",
@@ -534,6 +547,7 @@ impl SshManager {
                     }
                     Some(data) = input_rx.recv() => {
                         if channel.data(&mut Cursor::new(&data)).await.is_err() {
+                            alive_for_task.store(false, Ordering::SeqCst);
                             let _ = ah.emit("ssh-disconnected", serde_json::json!({
                                 "sessionId": sid,
                                 "reason": "Send failed",
@@ -581,6 +595,7 @@ impl SshManager {
             forwarded_reg,
             sudo_password: Arc::new(tokio::sync::Mutex::new(sudo_password)),
             sudo_nopass: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            alive,
         };
         Ok(session)
     }
@@ -2056,6 +2071,9 @@ pub async fn session_exec_with_output(
     cmd: &str,
     timeout_secs: u64,
 ) -> Result<(String, String, i32), String> {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
+    let timeout_err = || format!("Command timed out after {}s", timeout_secs);
+
     // 权限模型 v8：auth_mode='sudo' 且非 root 身份 → 命令经 sudo 执行。
     // 密码经 channel stdin 喂入（不拼进命令行，避免出现在远程 ps 进程列表）。
     // 方案 A：sudo 密码未配置时，先探测免密 sudo（NOPASSWD / 凭证缓存 ts），
@@ -2063,10 +2081,16 @@ pub async fn session_exec_with_output(
     let needs_sudo = session.connect_info.auth_mode == "sudo"
         && session.connect_info.username != "root";
     let sudo_pw: Option<String> = if needs_sudo {
-        let pw = session.sudo_password.lock().await.clone();
+        let pw = tokio::time::timeout_at(deadline, session.sudo_password.lock())
+            .await
+            .map_err(|_| timeout_err())?
+            .clone();
         if pw.is_none() {
             // 约定错误码：前端捕获后弹窗输入 sudo 密码，再调用 ssh_set_sudo_password 重试
-            if !session_try_sudo_nopass(session).await {
+            let ok = tokio::time::timeout_at(deadline, session_try_sudo_nopass(session))
+                .await
+                .map_err(|_| timeout_err())?;
+            if !ok {
                 return Err("SUDO_PASSWORD_REQUIRED".to_string());
             }
             None
@@ -2078,24 +2102,35 @@ pub async fn session_exec_with_output(
     };
     let used_sudo_nopass = needs_sudo && sudo_pw.is_none();
 
-    let mut channel = session_open_channel(session).await?;
+    let mut channel = tokio::time::timeout_at(deadline, session_open_channel(session))
+        .await
+        .map_err(|_| timeout_err())??;
     if needs_sudo {
         if used_sudo_nopass {
             let wrapped = format!("sudo -n {}", cmd);
-            channel.exec(true, wrapped.as_str()).await.map_err(|e| format!("Exec failed: {}", e))?;
+            tokio::time::timeout_at(deadline, channel.exec(true, wrapped.as_str()))
+                .await
+                .map_err(|_| timeout_err())?
+                .map_err(|e| format!("Exec failed: {}", e))?;
         } else {
             let wrapped = format!("sudo -S {}", cmd);
-            channel.exec(true, wrapped.as_str()).await.map_err(|e| format!("Exec failed: {}", e))?;
+            tokio::time::timeout_at(deadline, channel.exec(true, wrapped.as_str()))
+                .await
+                .map_err(|_| timeout_err())?
+                .map_err(|e| format!("Exec failed: {}", e))?;
             if let Some(pw) = sudo_pw {
                 let mut data = pw.into_bytes();
                 data.push(b'\n');
                 let mut cursor = Cursor::new(&data);
-                let _ = channel.data(&mut cursor).await;
-                let _ = channel.eof().await;
+                let _ = tokio::time::timeout_at(deadline, channel.data(&mut cursor)).await;
+                let _ = tokio::time::timeout_at(deadline, channel.eof()).await;
             }
         }
     } else {
-        channel.exec(true, cmd).await.map_err(|e| format!("Exec failed: {}", e))?;
+        tokio::time::timeout_at(deadline, channel.exec(true, cmd))
+            .await
+            .map_err(|_| timeout_err())?
+            .map_err(|e| format!("Exec failed: {}", e))?;
     }
 
     let mut stdout = String::new();
@@ -2103,7 +2138,6 @@ pub async fn session_exec_with_output(
     let mut stdout_truncated = false;
     let mut stderr_truncated = false;
     let mut exit_code: i32 = -1;
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
 
     loop {
         tokio::select! {

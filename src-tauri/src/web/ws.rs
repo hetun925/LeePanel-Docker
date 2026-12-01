@@ -2,8 +2,9 @@
 //!
 //! Replaces Tauri's `listen()` IPC. Authenticated browsers subscribe to the
 //! same events the desktop UI receives (`ssh-output`, `upload-progress`,
-//! `tfa-code-request`, ...). Terminal input still goes through normal
-//! `POST /api/invoke` calls, exactly like the desktop command layer.
+//! `tfa-code-request`, ...), strictly filtered to the SSH sessions and tunnels
+//! owned by the authenticated Web login. Terminal input still goes through
+//! normal `POST /api/invoke` calls, exactly like the desktop command layer.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use axum::response::Response;
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::sessions::should_forward_ws_event;
 use super::{auth, AppState};
 
 pub async fn handler(
@@ -36,8 +38,32 @@ pub async fn handler(
     if token.is_empty() {
         return auth::unauthorized();
     }
-    log::info!("WebSocket connected: user={} ip={}", session.username, addr.ip());
-    upgrade.on_upgrade(move |socket| handle(socket, state, token, session.username, addr))
+    log::info!(
+        "WebSocket connected: user={} ip={}",
+        session.username,
+        addr.ip()
+    );
+    upgrade.on_upgrade(move |socket| {
+        handle(
+            socket,
+            state,
+            token,
+            session.token_hash,
+            session.username,
+            addr,
+        )
+    })
+}
+
+struct WsConnectionGuard {
+    state: Arc<AppState>,
+    token_hash: String,
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        self.state.web_sessions.ws_disconnected(&self.token_hash);
+    }
 }
 
 async fn send_event(socket: &mut WebSocket, event: &str, payload: serde_json::Value) -> bool {
@@ -49,9 +75,16 @@ async fn handle(
     mut socket: WebSocket,
     state: Arc<AppState>,
     token: String,
+    token_hash: String,
     username: String,
     addr: SocketAddr,
 ) {
+    state.web_sessions.ws_connected(&token_hash);
+    let _ws_guard = WsConnectionGuard {
+        state: state.clone(),
+        token_hash: token_hash.clone(),
+    };
+
     let mut events = state.ctx.app.subscribe();
     if !send_event(
         &mut socket,
@@ -69,7 +102,7 @@ async fn handle(
 
     let mut ping = tokio::time::interval(Duration::from_secs(60));
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut session_check = tokio::time::interval(Duration::from_secs(60));
+    let mut session_check = tokio::time::interval(Duration::from_secs(15));
     session_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
@@ -95,6 +128,9 @@ async fn handle(
             event = events.recv() => {
                 match event {
                     Ok(value) => {
+                        if !should_forward_ws_event(&state.web_sessions, &token_hash, &value) {
+                            continue;
+                        }
                         if socket.send(Message::Text(value.to_string().into())).await.is_err() {
                             break;
                         }
@@ -114,6 +150,7 @@ async fn handle(
             }
             _ = session_check.tick() => {
                 if state.auth.find_session(&token).is_none() {
+                    state.web_sessions.retire_owner(&state.ctx, &token_hash).await;
                     let _ = send_event(&mut socket, "web-session-expired", json!({})).await;
                     let _ = socket.send(Message::Close(None)).await;
                     break;

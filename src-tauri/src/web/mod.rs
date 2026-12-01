@@ -24,8 +24,11 @@
 mod api;
 pub mod auth;
 mod dispatch;
+#[cfg(test)]
+mod integration_tests;
 pub mod keys;
 pub(crate) mod mcp;
+pub mod sessions;
 mod transfer;
 mod ws;
 
@@ -58,6 +61,7 @@ pub const MAX_DB_IMPORT_BYTES: usize = 256 * 1024 * 1024;
 pub struct AppState {
     pub ctx: WebContext,
     pub auth: Arc<auth::Auth>,
+    pub web_sessions: Arc<sessions::WebSessionRegistry>,
     pub allowed_origins: Vec<String>,
     pub trust_proxy: bool,
     pub static_dir: PathBuf,
@@ -239,92 +243,19 @@ async fn run_async() -> Result<(), String> {
         );
     }
 
+    let web_sessions = Arc::new(sessions::WebSessionRegistry::new());
+    sessions::spawn_reaper(ctx.clone(), auth.clone(), web_sessions.clone());
+
     let state = Arc::new(AppState {
         ctx,
         auth,
+        web_sessions,
         allowed_origins: allowed,
         trust_proxy,
         static_dir: static_dir.clone(),
     });
 
-    let invoke_route = post(api::invoke).layer(DefaultBodyLimit::max(2 * 1024 * 1024));
-    let mcp_route = post(mcp::handler).layer(DefaultBodyLimit::max(1024 * 1024));
-    let key_route = post(transfer::upload_key).layer(DefaultBodyLimit::max(MAX_KEY_BYTES));
-    let upload_route = post(transfer::upload_chunk).layer(DefaultBodyLimit::max(MAX_CHUNK_BYTES));
-    let db_import_route =
-        post(transfer::import_database).layer(DefaultBodyLimit::max(MAX_DB_IMPORT_BYTES));
-
-    let api_router = Router::new()
-        .route("/auth/login", post(auth::login))
-        .route("/auth/logout", post(auth::logout))
-        .route("/auth/me", get(auth::me))
-        .route("/invoke", invoke_route)
-        .route("/mcp", mcp_route)
-        .route("/ws", get(ws::handler))
-        .route("/transfer/upload", upload_route)
-        .route("/transfer/download", get(transfer::download_file))
-        .route("/transfer/db-backup", get(transfer::download_db_backup))
-        .route("/transfer/db-import", db_import_route)
-        .route("/keys", key_route)
-        .route("/keys/{id}", get(transfer::get_key))
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "API endpoint not found" })),
-            )
-        })
-        .layer(middleware::from_fn(no_store))
-        .layer(middleware::from_fn(access_log))
-        .with_state(state.clone());
-
-    let mut app = Router::new()
-        .route("/healthz", get(healthz))
-        .nest("/api", api_router);
-
-    if index_file.exists() {
-        app = app.fallback_service(
-            ServeDir::new(&static_dir).fallback(ServeFile::new(index_file)),
-        );
-    } else {
-        app = app.fallback(missing_frontend);
-    }
-
-    let app = app
-        .layer(middleware::from_fn(html_no_cache))
-        .layer(CompressionLayer::new())
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::X_FRAME_OPTIONS,
-            HeaderValue::from_static("DENY"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            HeaderName::from_static("referrer-policy"),
-            HeaderValue::from_static("no-referrer"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            HeaderName::from_static("content-security-policy"),
-            HeaderValue::from_static(
-                "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
-                 script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
-                 font-src 'self' data:; connect-src 'self' ws: wss:; form-action 'self'",
-            ),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            HeaderName::from_static("permissions-policy"),
-            HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
-        ));
-
-    let app = if cookie_secure {
-        app.layer(SetResponseHeaderLayer::overriding(
-            header::STRICT_TRANSPORT_SECURITY,
-            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
-        ))
-    } else {
-        app
-    };
+    let app = build_router(state.clone(), cookie_secure);
 
     let bind = std::env::var("LEEPANEL_BIND")
         .ok()
@@ -367,6 +298,88 @@ async fn run_async() -> Result<(), String> {
     drop(manager);
     keys::cleanup_materialized_keys();
     Ok(())
+}
+
+pub(crate) fn build_router(state: Arc<AppState>, cookie_secure: bool) -> Router {
+    let invoke_route = post(api::invoke).layer(DefaultBodyLimit::max(2 * 1024 * 1024));
+    let mcp_route = post(mcp::handler).layer(DefaultBodyLimit::max(1024 * 1024));
+    let key_route = post(transfer::upload_key).layer(DefaultBodyLimit::max(MAX_KEY_BYTES));
+    let upload_route = post(transfer::upload_chunk).layer(DefaultBodyLimit::max(MAX_CHUNK_BYTES));
+    let db_import_route =
+        post(transfer::import_database).layer(DefaultBodyLimit::max(MAX_DB_IMPORT_BYTES));
+
+    let api_router = Router::new()
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .route("/invoke", invoke_route)
+        .route("/mcp", mcp_route)
+        .route("/ws", get(ws::handler))
+        .route("/transfer/upload", upload_route)
+        .route("/transfer/download", get(transfer::download_file))
+        .route("/transfer/db-backup", get(transfer::download_db_backup))
+        .route("/transfer/db-import", db_import_route)
+        .route("/keys", key_route)
+        .route("/keys/{id}", get(transfer::get_key))
+        .fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "API endpoint not found" })),
+            )
+        })
+        .layer(middleware::from_fn(no_store))
+        .layer(middleware::from_fn(access_log))
+        .with_state(state.clone());
+
+    let mut app = Router::new()
+        .route("/healthz", get(healthz))
+        .nest("/api", api_router);
+
+    let index_file = state.static_dir.join("index.html");
+    if index_file.exists() {
+        app = app.fallback_service(
+            ServeDir::new(&state.static_dir).fallback(ServeFile::new(index_file)),
+        );
+    } else {
+        app = app.fallback(missing_frontend);
+    }
+
+    let app = app
+        .layer(middleware::from_fn(html_no_cache))
+        .layer(CompressionLayer::new())
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("referrer-policy"),
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("content-security-policy"),
+            HeaderValue::from_static(
+                "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
+                 script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                 font-src 'self' data:; connect-src 'self' ws: wss:; form-action 'self'",
+            ),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+        ));
+
+    if cookie_secure {
+        app.layer(SetResponseHeaderLayer::overriding(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        ))
+    } else {
+        app
+    }
 }
 
 async fn healthz() -> impl IntoResponse {

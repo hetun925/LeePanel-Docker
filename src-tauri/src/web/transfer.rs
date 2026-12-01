@@ -51,11 +51,21 @@ pub async fn upload_chunk(
     Query(query): Query<UploadQuery>,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = mutation_session(&state, &headers) {
-        return response;
-    }
+    let session = match mutation_session(&state, &headers) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
     if query.session_id.trim().is_empty() || query.remote_path.trim().is_empty() {
         return auth::json_error(StatusCode::BAD_REQUEST, "missing sessionId/remotePath");
+    }
+    if !state
+        .web_sessions
+        .is_live_owned_by(&query.session_id, &session.token_hash)
+    {
+        return auth::json_error(
+            StatusCode::FORBIDDEN,
+            "无权访问该 SSH 会话 / Session not owned by current login",
+        );
     }
     if body.len() > super::MAX_CHUNK_BYTES {
         return auth::json_error(StatusCode::PAYLOAD_TOO_LARGE, "chunk too large");
@@ -120,8 +130,18 @@ pub async fn download_file(
     headers: HeaderMap,
     Query(query): Query<DownloadQuery>,
 ) -> Response {
-    if let Err(response) = auth::require_session(&state.auth, &headers).map(|_| ()) {
-        return response;
+    let auth_session = match auth::require_session(&state.auth, &headers) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !state
+        .web_sessions
+        .is_live_owned_by(&query.session_id, &auth_session.token_hash)
+    {
+        return auth::json_error(
+            StatusCode::FORBIDDEN,
+            "无权访问该 SSH 会话 / Session not owned by current login",
+        );
     }
     let session = {
         let manager = state.ctx.ssh_mgr.lock().await;
@@ -234,8 +254,18 @@ pub async fn download_db_backup(
     headers: HeaderMap,
     Query(query): Query<DbBackupQuery>,
 ) -> Response {
-    if let Err(response) = auth::require_session(&state.auth, &headers).map(|_| ()) {
-        return response;
+    let auth_session = match auth::require_session(&state.auth, &headers) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !state
+        .web_sessions
+        .is_live_owned_by(&query.session_id, &auth_session.token_hash)
+    {
+        return auth::json_error(
+            StatusCode::FORBIDDEN,
+            "无权访问该 SSH 会话 / Session not owned by current login",
+        );
     }
     let result = crate::commands::server::server_download_db_backup(
         state.ctx.app.state::<Arc<tokio::sync::Mutex<SshManager>>>(),
@@ -283,8 +313,18 @@ pub async fn import_database(
     Query(query): Query<DbImportQuery>,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = mutation_session(&state, &headers) {
-        return response;
+    let auth_session = match mutation_session(&state, &headers) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !state
+        .web_sessions
+        .is_live_owned_by(&query.session_id, &auth_session.token_hash)
+    {
+        return auth::json_error(
+            StatusCode::FORBIDDEN,
+            "无权访问该 SSH 会话 / Session not owned by current login",
+        );
     }
     if body.is_empty() {
         return auth::json_error(StatusCode::BAD_REQUEST, "导入文件为空 / Empty SQL file");

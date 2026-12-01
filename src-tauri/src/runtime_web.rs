@@ -13,21 +13,27 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::tunnel::TunnelManager;
 use crate::ssh::SshManager;
+use crate::tunnel::TunnelManager;
 use crate::{DbPool, HostKeyPending, TfaCodePending};
 
 /// Maximum bytes kept per SSH session for terminal replay when a browser
 /// attaches/re-attaches to an existing session.
-const SSH_OUTPUT_BUFFER_LIMIT: usize = 256 * 1024;
+pub const SSH_OUTPUT_BUFFER_LIMIT: usize = 256 * 1024;
+
+#[derive(Default, Clone)]
+struct OutputBuffer {
+    text: String,
+    sequence: u64,
+}
 
 #[derive(Clone)]
 pub struct AppHandle {
@@ -40,7 +46,7 @@ struct Inner {
     /// references stay valid for as long as any AppHandle exists.
     states: HashMap<TypeId, &'static (dyn Any + Send + Sync)>,
     events: broadcast::Sender<Value>,
-    output_buffers: Mutex<HashMap<String, String>>,
+    output_buffers: Mutex<HashMap<String, OutputBuffer>>,
     dropped_events: AtomicU64,
 }
 
@@ -90,7 +96,25 @@ impl AppHandle {
             .output_buffers
             .lock()
             .ok()
-            .and_then(|m| m.get(session_id).cloned())
+            .and_then(|m| m.get(session_id).map(|buf| buf.text.clone()))
+    }
+
+    /// Recent terminal output and monotonic sequence watermark for ordered,
+    /// deduplicated replay on browser reload.
+    pub fn recent_output_with_sequence(&self, session_id: &str) -> (String, u64) {
+        self.inner
+            .output_buffers
+            .lock()
+            .ok()
+            .and_then(|m| m.get(session_id).map(|buf| (buf.text.clone(), buf.sequence)))
+            .unwrap_or_else(|| (String::new(), 0))
+    }
+
+    /// Remove any retained replay buffer when a session is retired.
+    pub fn clear_output_buffer(&self, session_id: &str) {
+        if let Ok(mut buffers) = self.inner.output_buffers.lock() {
+            buffers.remove(session_id);
+        }
     }
 
     pub fn dropped_events(&self) -> u64 {
@@ -104,25 +128,37 @@ pub trait Emitter {
 
 impl Emitter for AppHandle {
     fn emit<S: Serialize + Clone>(&self, event: &str, payload: S) -> Result<(), String> {
-        let payload = serde_json::to_value(payload)
+        let mut payload = serde_json::to_value(payload)
             .map_err(|err| format!("event payload serialize failed: {}", err))?;
 
-        // Keep a bounded replay buffer for terminal output. The desktop app
-        // owns xterm.js state; the web version may reattach after a page
-        // refresh / WS reconnect, so replaying recent bytes restores context.
+        // Keep a bounded, sequenced replay buffer for terminal output. The
+        // desktop app owns xterm.js state; the web version reattaches after a
+        // page refresh / WS reconnect, so replaying recent bytes with a
+        // monotonic sequence restores context without duplicate output.
         if event == "ssh-output" {
-            if let Some(sid) = payload.get("sessionId").and_then(|v| v.as_str()) {
-                if let Some(data) = payload.get("data").and_then(|v| v.as_str()) {
-                    if let Ok(mut buffers) = self.inner.output_buffers.lock() {
-                        let buf = buffers.entry(sid.to_owned()).or_default();
-                        buf.push_str(data);
-                        if buf.len() > SSH_OUTPUT_BUFFER_LIMIT {
-                            let mut cut = buf.len() - SSH_OUTPUT_BUFFER_LIMIT;
-                            while cut < buf.len() && !buf.is_char_boundary(cut) {
-                                cut += 1;
-                            }
-                            buf.drain(0..cut);
+            let sid = payload
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            let data = payload
+                .get("data")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            if let (Some(sid), Some(data)) = (sid, data) {
+                if let Ok(mut buffers) = self.inner.output_buffers.lock() {
+                    let entry = buffers.entry(sid).or_default();
+                    entry.sequence = entry.sequence.saturating_add(1);
+                    entry.text.push_str(&data);
+                    if entry.text.len() > SSH_OUTPUT_BUFFER_LIMIT {
+                        let mut cut = entry.text.len() - SSH_OUTPUT_BUFFER_LIMIT;
+                        while cut < entry.text.len() && !entry.text.is_char_boundary(cut) {
+                            cut += 1;
                         }
+                        entry.text.drain(0..cut);
+                    }
+                    let seq = entry.sequence;
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("sequence".to_string(), Value::from(seq));
                     }
                 }
             }

@@ -5,6 +5,7 @@
 // dialogs are routed to the HTTP transfer bridge instead.
 
 import { apiFetch, AuthError } from './auth'
+import { emitLocal, getEventGeneration, seedSshOutput } from './event'
 import {
   downloadDbBackup,
   downloadRemoteFile,
@@ -62,10 +63,43 @@ export async function invoke<T>(
       }
 
       default: {
+        const generation = getEventGeneration()
         const body = await apiFetch('/api/invoke', {
           method: 'POST',
           body: JSON.stringify({ command, args }),
         })
+
+        if (command === 'ssh_sessions_list') {
+          if (getEventGeneration() !== generation) {
+            throw 'stale session discovery response'
+          }
+          if (Array.isArray(body)) {
+            for (const item of body) {
+              if (!item || typeof item !== 'object') continue
+              const record = item as Record<string, unknown>
+              const sid = typeof record.sessionId === 'string' ? record.sessionId : ''
+              const output = typeof record.output === 'string' ? record.output : ''
+              const seq = typeof record.outputSequence === 'number' ? record.outputSequence : undefined
+              if (sid && output) {
+                seedSshOutput(sid, output, seq)
+              }
+            }
+          }
+        } else if (command === 'ssh_reconnect') {
+          if (
+            getEventGeneration() === generation
+            && typeof body === 'string'
+            && body.length > 0
+            && typeof args.sessionId === 'string'
+            && args.sessionId.length > 0
+          ) {
+            emitLocal('web-ssh-reconnected', {
+              oldSessionId: args.sessionId,
+              sessionId: body,
+            })
+          }
+        }
+
         return body as T
       }
     }

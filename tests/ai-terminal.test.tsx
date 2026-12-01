@@ -10,6 +10,14 @@ vi.mock('../src/sudoPrompt', () => ({ invoke: invokeMock }))
 
 const AiTerminalPanel = (await import('../src/components/panels/AiTerminalPanel')).default
 const i18n = (await import('../src/i18n')).default
+const { normalizeAiTerminalSnapshot, redactSensitiveText } = await import('../src/lib/aiTerminal')
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+// Assemble unmistakably synthetic PEM text; no real key material is used.
+function syntheticPem(body: string, kind = 'RSA'): string {
+  return [`-----BEGIN ${kind} PRIVATE KEY-----`, body, `-----END ${kind} PRIVATE KEY-----`].join('\n')
+}
 
 let root: Root | null = null
 let host: HTMLDivElement
@@ -235,4 +243,253 @@ it('renders backend status, masked client configs and execution records when ava
   expect(text).toContain('uptime')
   expect(text).toContain('成功')
   expect(text).toContain('免审批')
+})
+
+const execution = {
+  id: 'e-detail', client: 'Codex', server: 'NAS', tool: 'ssh_exec', command: 'uptime',
+  executedAt: '2026-11-30T02:00:00Z', result: 'Command completed', status: 'success',
+  approval: 'approved', exitCode: 0, truncated: false, hasDetails: true,
+}
+const detail = {
+  id: 'e-detail', stdout: 'retained stdout\n' + 'long output '.repeat(100), stderr: '',
+  exitCode: 0, error: null, truncated: false, stdoutTruncated: false, stderrTruncated: false,
+}
+
+function executionBackend(
+  records: Array<Record<string, unknown>> = [execution],
+  getDetail: (args?: Record<string, unknown>) => unknown = () => detail,
+) {
+  invokeMock.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'ai_terminal_status') return {
+      state: 'running', endpoint: '/api/mcp', startedAt: null, connectedClients: 1,
+      lastConnectionAt: null, clients: [], tokens: [], approvals: [], executions: records,
+    }
+    if (command === 'config_list' || command === 'ai_terminal_authorizations_get') return []
+    if (command === 'ai_terminal_execution_get') return getDetail(args)
+    throw new Error(`Unexpected external command: ${command}`)
+  })
+}
+
+function executionSection(): HTMLElement {
+  const heading = Array.from(host.querySelectorAll('h3')).find(item =>
+    item.textContent === '执行记录' || item.textContent === 'Execution records')
+  if (!heading?.parentElement) throw new Error('execution section not found')
+  return heading.parentElement
+}
+
+function detailCalls() {
+  return invokeMock.mock.calls.filter(call => call[0] === 'ai_terminal_execution_get')
+}
+
+it('fetches retained output only on expansion and removes collapsed detail DOM while caching per ID', async () => {
+  executionBackend()
+  await render()
+  expect(executionSection().textContent).toContain('Command completed')
+  expect(host.textContent).not.toContain(detail.stdout)
+  expect(host.querySelectorAll('pre')).toHaveLength(0)
+  expect(detailCalls()).toHaveLength(0)
+  expect(button('展开详情').getAttribute('aria-expanded')).toBe('false')
+
+  await act(async () => { button('展开详情').click() })
+  expect(detailCalls()).toEqual([['ai_terminal_execution_get', { id: 'e-detail' }]])
+  expect(executionSection().textContent).toContain(detail.stdout)
+  expect(button('收起详情').getAttribute('aria-expanded')).toBe('true')
+  await act(async () => { button('收起详情').click() })
+  expect(host.textContent).not.toContain(detail.stdout)
+  expect(host.querySelectorAll('pre')).toHaveLength(0)
+  await act(async () => { button('展开详情').click() })
+  expect(executionSection().textContent).toContain(detail.stdout)
+  expect(detailCalls()).toHaveLength(1)
+  expect(invokeMock.mock.calls.map(call => call[0])).toEqual([
+    'ai_terminal_status', 'config_list', 'ai_terminal_authorizations_get', 'ai_terminal_execution_get',
+  ])
+})
+
+it('deduplicates an in-flight detail fetch across collapse and rapid re-expansion', async () => {
+  let resolve!: (value: typeof detail) => void
+  const pending = new Promise<typeof detail>(done => { resolve = done })
+  executionBackend([execution], () => pending)
+  await render()
+  await act(async () => { button('展开详情').click() })
+  expect(executionSection().textContent).toContain('正在读取详情')
+  await act(async () => { button('收起详情').click() })
+  expect(executionSection().textContent).not.toContain('正在读取详情')
+  await act(async () => { button('展开详情').click(); button('展开详情').click() })
+  expect(detailCalls()).toHaveLength(1)
+  await act(async () => { resolve(detail) })
+  expect(executionSection().textContent).toContain(detail.stdout)
+})
+
+it('keeps a response arriving after collapse out of the DOM and caches it for the correct ID', async () => {
+  let resolve!: (value: typeof detail) => void
+  const pending = new Promise<typeof detail>(done => { resolve = done })
+  executionBackend([execution, { ...execution, id: 'second', result: 'Second result' }], args => {
+    return args?.id === 'second' ? { ...detail, id: 'second', stdout: 'second output' } : pending
+  })
+  await render()
+  await act(async () => { button('展开详情').click() })
+  await act(async () => { button('收起详情').click() })
+  const secondButton = executionSection().querySelectorAll('button')[1] as HTMLButtonElement
+  await act(async () => { secondButton.click() })
+  await act(async () => { resolve(detail) })
+  expect(executionSection().textContent).toContain('second output')
+  expect(executionSection().textContent).not.toContain(detail.stdout)
+  await act(async () => { button('展开详情').click() })
+  expect(executionSection().textContent).toContain(detail.stdout)
+  expect(detailCalls()).toHaveLength(2)
+})
+
+it('redacts failed lookup errors and retries without re-executing SSH or approvals', async () => {
+  let attempts = 0
+  executionBackend([execution], () => {
+    if (++attempts === 1) throw new Error('Detail unavailable: {"token":"lookup secret"}')
+    return detail
+  })
+  await render()
+  await act(async () => { button('展开详情').click() })
+  expect(executionSection().textContent).toContain('无法读取详情')
+  expect(executionSection().textContent).toContain('Detail unavailable')
+  expect(host.textContent).not.toContain('lookup secret')
+  await act(async () => { button('重试').click() })
+  expect(executionSection().textContent).toContain(detail.stdout)
+  expect(executionSection().textContent).not.toContain('无法读取详情')
+  expect(detailCalls()).toHaveLength(2)
+  expect(invokeMock.mock.calls.some(call => /ssh_exec|approve|deny/.test(String(call[0])))).toBe(false)
+})
+
+it('shows nonzero exit, stderr, errors and individual truncation warnings without promising discarded output', async () => {
+  executionBackend([{ ...execution, status: 'failed', exitCode: 17, truncated: true }], () => ({
+    ...detail, stdout: 'partial stdout', stderr: 'partial stderr', exitCode: 17,
+    error: 'Remote command failed', truncated: true, stdoutTruncated: true, stderrTruncated: true,
+  }))
+  await render()
+  expect(executionSection().textContent).toContain('失败')
+  expect(executionSection().textContent).toContain('退出码: 17')
+  expect(executionSection().textContent).toContain('输出已截断')
+  expect(executionSection().textContent).not.toContain('partial stderr')
+  await act(async () => { button('展开详情').click() })
+  const region = executionSection().querySelector('[role="region"]')!
+  expect(region.getAttribute('aria-label')).toBe('执行详情')
+  expect(region.textContent).toContain('标准输出')
+  expect(region.textContent).toContain('标准错误')
+  expect(region.textContent).toContain('执行错误')
+  expect(region.textContent).toContain('partial stderr')
+  expect(region.textContent).toContain('Remote command failed')
+  expect(region.textContent).toContain('标准输出已截断')
+  expect(region.textContent).toContain('标准错误已截断')
+  expect(region.textContent).toContain('已丢弃的输出无法恢复')
+})
+
+it('renders English controls, success exit zero and genuinely unknown exits without inventing success', async () => {
+  await i18n.changeLanguage('en')
+  executionBackend([execution, { ...execution, id: 'unknown', exitCode: null, hasDetails: false }])
+  await render()
+  expect(executionSection().textContent).toContain('Exit code: 0')
+  expect(executionSection().textContent).toContain('Exit code: unknown')
+  const expand = button('Show details')
+  expect(expand).toBeTruthy()
+  await act(async () => { expand.click() })
+  expect(executionSection().querySelector('[role="region"]')?.getAttribute('aria-label')).toBe('Execution details')
+  expect(executionSection().textContent).toContain('Standard output')
+  await act(async () => { button('Hide details').click() })
+  expect(host.textContent).not.toContain(detail.stdout)
+})
+
+it('keeps legacy summaries concise, redacts quoted JSON and PEM and expands retained legacy text without invoking details', async () => {
+  const legacy = 'legacy first line\nsecond\nthird\nfourth\nlegacy tail ' + 'x'.repeat(600)
+    + '\n{"password":"legacy quoted secret"}\n' + syntheticPem('LEGACY_KEY_BODY')
+  const { exitCode: _exit, truncated: _truncated, hasDetails: _has, ...oldExecution } = execution
+  executionBackend([{ ...oldExecution, result: legacy, command: 'run --token="command with spaces"' }])
+  await render()
+  expect(executionSection().textContent).toContain('legacy first line')
+  expect(executionSection().textContent).not.toContain('legacy tail')
+  expect(executionSection().textContent).not.toContain('command with spaces')
+  expect(executionSection().textContent).not.toContain('输出已截断')
+  await act(async () => { button('展开详情').click() })
+  expect(executionSection().textContent).toContain('legacy tail')
+  expect(host.textContent).not.toContain('legacy quoted secret')
+  expect(host.textContent).not.toContain('LEGACY_KEY_BODY')
+  expect(detailCalls()).toHaveLength(0)
+  await act(async () => { button('收起详情').click() })
+  expect(host.textContent).not.toContain('legacy tail')
+})
+
+it('redacts all displayed execution identity, command, summary and detail channels without persisting secrets', async () => {
+  // i18n legitimately persists the selected language before this workflow.
+  const localBefore = { ...localStorage }
+  const sessionBefore = { ...sessionStorage }
+  const storageWrite = vi.spyOn(Storage.prototype, 'setItem')
+  const sensitive = '{"api_key":"json detail secret","password":"quoted spaces secret"}\n'
+    + "token='single quoted secret'\nAuthorization: Bearer BEARER_DETAIL\n"
+    + syntheticPem('PEM_DETAIL_BODY', 'OPENSSH')
+  executionBackend([{
+    ...execution, client: 'password="client secret"', server: 'token="server secret"',
+    command: 'TOKEN="command secret"', result: '{"secret":"summary secret"}',
+  }], () => ({ ...detail, stdout: sensitive, stderr: sensitive, error: sensitive }))
+  await render()
+  await act(async () => { button('展开详情').click() })
+  for (const secret of ['json detail secret', 'quoted spaces secret', 'single quoted secret',
+    'BEARER_DETAIL', 'PEM_DETAIL_BODY', 'client secret', 'server secret', 'command secret', 'summary secret']) {
+    expect(host.innerHTML).not.toContain(secret)
+  }
+  expect(executionSection().textContent).toContain('***')
+  expect(invokeMock.mock.calls.some(call => /_set$/.test(String(call[0])))).toBe(false)
+  expect(storageWrite).not.toHaveBeenCalled()
+  expect({ ...localStorage }).toEqual(localBefore)
+  expect({ ...sessionStorage }).toEqual(sessionBefore)
+  storageWrite.mockRestore()
+})
+
+it('rejects a mismatched detail ID instead of displaying another execution output', async () => {
+  executionBackend([execution], () => ({ ...detail, id: 'wrong-id', stdout: 'unrelated private output' }))
+  await render()
+  await act(async () => { button('展开详情').click() })
+  expect(host.textContent).not.toContain('unrelated private output')
+  expect(executionSection().textContent).toContain('无法读取详情')
+  expect(button('重试')).toBeTruthy()
+})
+
+it('normalizes metadata strictly, bounds Unicode summaries to four lines and leaves legacy exits unknown', () => {
+  const records = normalizeAiTerminalSnapshot({ executions: [
+    { ...execution, result: '😀'.repeat(600) },
+    { ...execution, id: 'lines', result: 'one\ntwo\nthree\nfour\nfive', exitCode: null },
+    { id: 'legacy', result: 'short legacy result', status: 'success' },
+    { ...execution, id: 'invalid', exitCode: '0', truncated: 'false', hasDetails: 'false' },
+    { ...execution, id: 'invalid-number', exitCode: 1.5 },
+  ] }).executions
+  expect(Array.from(records[0].result).length).toBeLessThanOrEqual(512)
+  expect(records[0].result).not.toContain('�')
+  expect(records[1].result.split('\n').length).toBeLessThanOrEqual(4)
+  expect(records[1].result).not.toContain('five')
+  expect(records[0]).toMatchObject({ exitCode: 0, truncated: false, hasDetails: true })
+  expect(records[2]).toMatchObject({ result: 'short legacy result', exitCode: null, truncated: false, hasDetails: false })
+  expect(records[3]).toMatchObject({ exitCode: null, truncated: false, hasDetails: false })
+  expect(records[4]).toMatchObject({ exitCode: null })
+})
+
+it.each(['', 'MCP output:\n'])('redacts credentials inside serialized MCP text content with log prefix %j', async (prefix) => {
+  const serialized = JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({
+    password: 'NESTED_JSON_SYNTHETIC_SECRET', ok: 'preserved nested context',
+    credentials: { key: 'NESTED_OBJECT_SYNTHETIC_SECRET' },
+  }) }] })
+  executionBackend([execution], () => ({ ...detail, stdout: prefix + serialized }))
+  await render()
+  await act(async () => { button('展开详情').click() })
+  expect(host.innerHTML).not.toContain('NESTED_JSON_SYNTHETIC_SECRET')
+  expect(host.innerHTML).not.toContain('NESTED_OBJECT_SYNTHETIC_SECRET')
+  expect(executionSection().textContent).toContain('preserved nested context')
+})
+
+it('redacts JSON, escaped quotes, shell values and multiline or incomplete private keys while keeping ordinary output', () => {
+  const value = '{"password": "JSON SPACED SECRET", "token": "escaped \\"quote\\" SECRET", "ok": 42}\n'
+    + "api_key='SHELL SPACED SECRET' password=plain-secret; healthy=yes\n"
+    + JSON.stringify({ private_key: syntheticPem('ESCAPED_KEY_BODY') }) + '\n'
+    + syntheticPem('MULTILINE_KEY_BODY', 'EC') + '\n'
+    + '-----BEGIN OPENSSH PRIVATE KEY-----\nUNTERMINATED_KEY_BODY'
+  const redacted = redactSensitiveText(value)
+  for (const secret of ['JSON SPACED SECRET', 'SECRET', 'plain-secret', 'ESCAPED_KEY_BODY', 'MULTILINE_KEY_BODY', 'UNTERMINATED_KEY_BODY']) {
+    expect(redacted).not.toContain(secret)
+  }
+  expect(redacted).toContain('"ok": 42')
+  expect(redacted).toContain('healthy=yes')
 })

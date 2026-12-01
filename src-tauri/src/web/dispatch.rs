@@ -1543,6 +1543,10 @@ pub async fn dispatch(ctx: &WebContext, command: &str, args: Value) -> Result<Va
             let authorizations: Value = take(&map, "authorizations")?;
             mcp::set_authorizations(ctx, authorizations)
         }
+        "ai_terminal_execution_get" => {
+            let id: String = take(&map, "id")?;
+            mcp::get_execution_detail(ctx, &id)
+        }
         "open_data_dir" => Err("该功能在 Web 版由浏览器下载实现，请通过前端桥接调用".to_string()),
         "server_save_db_backup_to_local" => Err("该功能在 Web 版由浏览器下载实现，请通过前端桥接调用".to_string()),
         "ssh_save_as_local" => Err("该功能在 Web 版由浏览器下载实现，请通过前端桥接调用".to_string()),

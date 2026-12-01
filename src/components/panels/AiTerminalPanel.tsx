@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { invoke } from '../../sudoPrompt'
 import {
@@ -8,10 +8,13 @@ import {
   buildMcpConnectionText,
   emptyAiTerminalSnapshot,
   fetchAiAuthorizations,
+  fetchAiExecutionDetail,
   fetchAiTerminalSnapshot,
   formatAiDateTime,
   normalizeAiServerOptions,
   persistAiAuthorizations,
+  redactSensitiveText,
+  type AiExecutionDetail,
   type AiApprovalStatus,
   type AiAuthorization,
   type AiClientGuide,
@@ -26,6 +29,10 @@ import {
 } from '../../lib/aiTerminal'
 
 type ExpiryChoice = '1h' | '24h' | '7d' | '30d' | 'never'
+type ExecutionDetailState =
+  | { status: 'loading' }
+  | { status: 'ready'; detail: AiExecutionDetail }
+  | { status: 'error'; error: string }
 
 function expiryToIso(value: ExpiryChoice): string | null {
   switch (value) {
@@ -78,6 +85,10 @@ export default function AiTerminalPanel() {
   const [tokenError, setTokenError] = useState('')
   const [newToken, setNewToken] = useState<{ token: string; prefix: string; endpoint: string } | null>(null)
   const [confirmingApprovalId, setConfirmingApprovalId] = useState<string | null>(null)
+  const [expandedExecutions, setExpandedExecutions] = useState<Set<string>>(() => new Set())
+  const [executionDetails, setExecutionDetails] = useState<Map<string, ExecutionDetailState>>(() => new Map())
+  const detailCache = useRef(new Map<string, AiExecutionDetail>())
+  const detailRequests = useRef(new Set<string>())
   const desktopRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
   const load = useCallback(async (resetDraft = true) => {
@@ -104,6 +115,33 @@ export default function AiTerminalPanel() {
   }, [])
 
   useEffect(() => { void load() }, [load])
+
+  const loadExecutionDetail = async (id: string) => {
+    if (detailCache.current.has(id) || detailRequests.current.has(id)) return
+    detailRequests.current.add(id)
+    setExecutionDetails(previous => new Map(previous).set(id, { status: 'loading' }))
+    try {
+      const detail = await fetchAiExecutionDetail(invoke, id)
+      detailCache.current.set(id, detail)
+      setExecutionDetails(previous => new Map(previous).set(id, { status: 'ready', detail }))
+    } catch (error) {
+      const message = redactSensitiveText(error instanceof Error ? error.message : String(error))
+      setExecutionDetails(previous => new Map(previous).set(id, { status: 'error', error: message }))
+    } finally {
+      detailRequests.current.delete(id)
+    }
+  }
+
+  const toggleExecutionDetails = (execution: AiExecutionRecord) => {
+    const expanded = expandedExecutions.has(execution.id)
+    setExpandedExecutions(previous => {
+      const next = new Set(previous)
+      if (expanded) next.delete(execution.id)
+      else next.add(execution.id)
+      return next
+    })
+    if (!expanded && execution.hasDetails) void loadExecutionDetail(execution.id)
+  }
 
   const selectedServer = servers.find(server => server.id === selectedServerId) || null
   const tokenActive = (token: AiTokenSummary) => !token.revokedAt && (!token.expiresAt || new Date(token.expiresAt).getTime() > Date.now())
@@ -144,7 +182,10 @@ export default function AiTerminalPanel() {
       requireApproval: policy === 'approval-required' ? true : requireApproval,
       expiresAt: expiryToIso(expiry),
     }
-    setAuthorizations(previous => [...previous.filter(item => item.serverId !== next.serverId), next])
+    setAuthorizations(previous => [
+      ...previous.filter(item => !(item.tokenId === next.tokenId && item.serverId === next.serverId)),
+      next,
+    ])
     setDirty(true)
     setSaveMessage('')
     setFormError('')
@@ -273,6 +314,55 @@ export default function AiTerminalPanel() {
       case 'denied': return tx('executionDenied')
       default: return tx('executionPending')
     }
+  }
+
+  const renderExecutionResult = (execution: AiExecutionRecord) => {
+    const expanded = expandedExecutions.has(execution.id)
+    const state = executionDetails.get(execution.id)
+    const detail = execution.legacyDetail || (state?.status === 'ready' ? state.detail : null)
+    const regionId = `ai-execution-detail-${encodeURIComponent(execution.id)}`
+    return (
+      <>
+        <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{execution.result}</div>
+        <div className="ai-terminal-muted">{tx('exitCode')}: {execution.exitCode ?? tx('unknownExit')}</div>
+        {execution.truncated && <div className="ai-terminal-error">{tx('outputTruncated')} · {tx('discardedOutput')}</div>}
+        {(execution.hasDetails || execution.legacyDetail) && (
+          <button className="btn-secondary" aria-expanded={expanded} aria-controls={regionId} onClick={() => toggleExecutionDetails(execution)}>
+            {tx(expanded ? 'hideDetails' : 'showDetails')}
+          </button>
+        )}
+        {expanded && (
+          <div id={regionId} role="region" aria-label={tx('executionDetails')} aria-busy={state?.status === 'loading'}>
+            {state?.status === 'loading' && <div className="ai-terminal-muted" role="status">{tx('detailsLoading')}</div>}
+            {state?.status === 'error' && (
+              <div role="alert">
+                <div className="ai-terminal-error">{tx('detailsFailed')}: {state.error}</div>
+                <button className="btn-secondary" onClick={() => void loadExecutionDetail(execution.id)}>{tx('retryDetails')}</button>
+              </div>
+            )}
+            {detail && (
+              <>
+                <div className="ai-terminal-muted">{tx('exitCode')}: {detail.exitCode ?? tx('unknownExit')}</div>
+                {(detail.truncated || detail.stdoutTruncated || detail.stderrTruncated) && (
+                  <div className="ai-terminal-error">{tx('outputTruncated')} · {tx('discardedOutput')}</div>
+                )}
+                {([
+                  { label: 'stdout', text: detail.stdout || tx('noOutput'), truncated: detail.stdoutTruncated },
+                  { label: 'stderr', text: detail.stderr, truncated: detail.stderrTruncated },
+                  { label: 'executionError', text: detail.error, truncated: false },
+                ] as const).map(channel => channel.text && (
+                  <div key={channel.label}>
+                    <strong className={channel.label === 'stdout' ? 'ai-terminal-muted' : 'ai-terminal-error'}>{tx(channel.label)}</strong>
+                    {channel.truncated && <div className="ai-terminal-error">{tx(channel.label === 'stdout' ? 'stdoutTruncated' : 'stderrTruncated')}</div>}
+                    <pre className="ai-terminal-code" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>{channel.text}</pre>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+      </>
+    )
   }
 
   return (
@@ -638,7 +728,7 @@ export default function AiTerminalPanel() {
                         <td><code className="ai-terminal-code">{execution.tool}</code></td>
                         <td><code className="ai-terminal-code">{execution.command}</code></td>
                         <td>{formatAiDateTime(execution.executedAt)}</td>
-                        <td>{execution.result}</td>
+                        <td>{renderExecutionResult(execution)}</td>
                         <td><span className={statusClass(execution.status)}>{executionStatusLabel(execution.status)}</span></td>
                         <td><span className={approvalClass(execution.approval)}>{executionApprovalLabel(execution.approval)}</span></td>
                       </tr>

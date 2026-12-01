@@ -8,6 +8,7 @@ import ServerPanel from './components/ServerPanel'
 import HostKeysDialog from './components/HostKeysDialog'
 import { SudoPasswordDialog } from './sudoPrompt'
 import type { TerminalHandle } from './components/Terminal'
+import { useSshRecovery, type RestoredSshSession } from './lib/web/sessionRecovery'
 import './App.css'
 
 interface UploadItem {
@@ -116,6 +117,8 @@ function App() {
   // ponytail: ref for close_tab_on_disconnect to avoid stale closures in useEffect handlers
   const closeTabOnDisconnectRef = useRef(false)
   const manualDisconnectRef = useRef(false)
+  const manualDisconnectedSessionsRef = useRef(new Set<string>())
+  const isWebRuntime = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)
   // ponytail: session-scoped passphrase fallback (configId -> passphrase). Passphrases are
   // persisted to SQLite when remember_me is on; this cache only covers in-session edits that
   // haven't been saved yet (e.g. fresh create/edit then immediate connect)
@@ -171,6 +174,7 @@ function App() {
       const sess = sessions.find(s => s.configId === configId)
       if (!sess) return
       manualDisconnectRef.current = true
+      manualDisconnectedSessionsRef.current.add(sess.sessionId)
       const doRemove = () => {
         termRefMap.current.get(configId)?.clear()
         handleDisconnectAction(configId)
@@ -551,6 +555,45 @@ function App() {
     document.body.style.userSelect = 'none'
   }
 
+  // Web-only: recover already-live backend SSH sessions owned by this login
+  // after a browser reload without reconnecting or re-sending shell input.
+  const handleRestoreSessions = useCallback((restored: RestoredSshSession[]) => {
+    if (restored.length === 0) return
+    setSessions((prev) => {
+      const existingSessionIds = new Set(prev.map(s => s.sessionId))
+      const existingConfigIds = new Set(prev.map(s => s.configId))
+      const additions: ActiveSession[] = []
+      for (const item of restored) {
+        if (existingSessionIds.has(item.sessionId) || existingConfigIds.has(item.configId)) continue
+        existingSessionIds.add(item.sessionId)
+        existingConfigIds.add(item.configId)
+        additions.push({
+          configId: item.configId,
+          sessionId: item.sessionId,
+          name: item.name,
+          hostKey: item.hostKey,
+          username: item.username,
+          initialSection: item.initialSection,
+        })
+      }
+      return additions.length > 0 ? [...prev, ...additions] : prev
+    })
+    setConnectedConfigIds((prev) => {
+      const next = new Set(prev)
+      for (const item of restored) next.add(item.configId)
+      return next
+    })
+    setActiveConfigId(prev => prev ?? restored[0].configId)
+    manualDisconnectRef.current = false
+  }, [])
+
+  const handleReplacedSession = useCallback((oldSessionId: string, newSessionId: string) => {
+    if (!oldSessionId || !newSessionId || oldSessionId === newSessionId) return
+    setSessions(prev => prev.map(s => s.sessionId === oldSessionId ? { ...s, sessionId: newSessionId } : s))
+  }, [])
+
+  useSshRecovery(isWebRuntime, invoke, handleRestoreSessions, () => {}, handleReplacedSession)
+
   // Load settings on mount
   useEffect(() => {
     invoke<Settings>('settings_load').then(s => {
@@ -624,7 +667,8 @@ function App() {
       const sess = sessions.find(s => s.sessionId === sid)
       if (!sess) return
       // Skip auto-reconnect if user manually disconnected
-      if (manualDisconnectRef.current) {
+      if (manualDisconnectRef.current || manualDisconnectedSessionsRef.current.has(sid)) {
+        manualDisconnectedSessionsRef.current.delete(sid)
         handleDisconnectAction(sess.configId)
         return
       }
@@ -655,7 +699,10 @@ function App() {
             return
           }
           try {
-            await invoke('ssh_reconnect', { sessionId: sid })
+            const replacement = await invoke<string | null>('ssh_reconnect', { sessionId: sid })
+            if (typeof replacement === 'string' && replacement && replacement !== sid) {
+              handleReplacedSession(sid, replacement)
+            }
             showToast(`✓ [${sess.name}] ${t('common.reconnectSuccess', { attempt })}`)
             reconnectingActiveRef.current.delete(sess.configId)
             reconnectAttemptRef.current.delete(sess.configId)
@@ -832,6 +879,7 @@ function App() {
         invoke<string>('ssh_connect', {
           config: {
             host: conn.host, port: conn.port, username,
+            name: conn.name || conn.host,
             password: password || undefined, keyPath,
             passphrase: passphrase || undefined,
             configId: configId || undefined,
@@ -919,6 +967,7 @@ function App() {
         const existing = sessions.find(s => s.configId === detail.conn.id)
         if (existing && connectedConfigIds.has(detail.conn.id)) {
           manualDisconnectRef.current = true
+          manualDisconnectedSessionsRef.current.add(existing.sessionId)
           invoke('ssh_disconnect', { sessionId: existing.sessionId }).catch(() => {})
           markDisconnected(detail.conn.id)
         }
@@ -1158,6 +1207,7 @@ function App() {
                       e.stopPropagation()
                       if (isTabConnected) {
                         manualDisconnectRef.current = true
+                        manualDisconnectedSessionsRef.current.add(s.sessionId)
                         invoke('ssh_disconnect', { sessionId: s.sessionId }).catch(() => {})
                         handleDisconnectAction(s.configId)
                       } else {

@@ -44,6 +44,22 @@ export interface AiExecutionRecord {
   result: string
   status: AiExecutionStatus
   approval: AiApprovalStatus
+  exitCode: number | null
+  truncated: boolean
+  hasDetails: boolean
+  /** Redacted, in-memory compatibility only; never sent to or persisted by the UI. */
+  legacyDetail?: AiExecutionDetail
+}
+
+export interface AiExecutionDetail {
+  id: string
+  stdout: string
+  stderr: string
+  exitCode: number | null
+  error: string | null
+  truncated: boolean
+  stdoutTruncated: boolean
+  stderrTruncated: boolean
 }
 
 export interface AiTokenSummary {
@@ -386,6 +402,22 @@ export const AI_PANEL_TEXT = {
   commandColumn: { zh: '执行命令', en: 'Command' },
   timeColumn: { zh: '执行时间', en: 'Time' },
   resultColumn: { zh: '结果', en: 'Result' },
+  executionDetails: { zh: '执行详情', en: 'Execution details' },
+  showDetails: { zh: '展开详情', en: 'Show details' },
+  hideDetails: { zh: '收起详情', en: 'Hide details' },
+  detailsLoading: { zh: '正在读取详情…', en: 'Loading details…' },
+  detailsFailed: { zh: '无法读取详情', en: 'Could not load details' },
+  retryDetails: { zh: '重试', en: 'Retry' },
+  exitCode: { zh: '退出码', en: 'Exit code' },
+  unknownExit: { zh: '未知', en: 'unknown' },
+  stdout: { zh: '标准输出', en: 'Standard output' },
+  stderr: { zh: '标准错误', en: 'Standard error' },
+  executionError: { zh: '执行错误', en: 'Execution error' },
+  noOutput: { zh: '无输出', en: 'No output' },
+  outputTruncated: { zh: '输出已截断', en: 'Output truncated' },
+  stdoutTruncated: { zh: '标准输出已截断', en: 'Standard output truncated' },
+  stderrTruncated: { zh: '标准错误已截断', en: 'Standard error truncated' },
+  discardedOutput: { zh: '仅显示保留的内容；已丢弃的输出无法恢复。', en: 'Only retained content is shown; discarded output cannot be recovered.' },
   statusColumn: { zh: '状态', en: 'Status' },
   approvalColumnShort: { zh: '审批', en: 'Approval' },
   loading: { zh: '正在读取 MCP 状态…', en: 'Loading MCP status…' },
@@ -423,19 +455,43 @@ function normalizeClient(value: unknown, base: AiClientGuide): AiClientGuide {
   }
 }
 
+function normalizeExitCode(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
+}
+
+function executionSummary(value: string): string {
+  const lines = value.replace(/\r\n?/g, '\n').split('\n')
+  const characters = Array.from(lines.slice(0, 4).join('\n'))
+  return characters.length > 512 || lines.length > 4
+    ? characters.slice(0, 511).join('') + '…'
+    : characters.join('')
+}
+
 function normalizeExecution(value: unknown, index: number): AiExecutionRecord | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
   const status = record.status
   const approval = record.approval
+  const id = asString(record.id) || `exec-${index + 1}`
+  const safeResult = redactSensitiveText(asString(record.result) || '')
+  const result = executionSummary(safeResult)
+  const exitCode = normalizeExitCode(record.exitCode)
+  const truncated = record.truncated === true
+  const legacyDetail: AiExecutionDetail | undefined = record.hasDetails === undefined && safeResult !== result
+    ? { id, stdout: safeResult, stderr: '', exitCode, error: null, truncated, stdoutTruncated: false, stderrTruncated: false }
+    : undefined
   return {
-    id: asString(record.id) || `exec-${index + 1}`,
-    client: asString(record.client) || asString(record.tokenName) || 'unknown',
-    server: asString(record.server) || asString(record.serverName) || 'unknown',
-    tool: asString(record.tool) || 'unknown',
+    id,
+    client: redactSensitiveText(asString(record.client) || asString(record.tokenName) || 'unknown'),
+    server: redactSensitiveText(asString(record.server) || asString(record.serverName) || 'unknown'),
+    tool: redactSensitiveText(asString(record.tool) || 'unknown'),
     command: redactSensitiveText(asString(record.command) || ''),
-    executedAt: asString(record.executedAt) || '',
-    result: redactSensitiveText(asString(record.result) || ''),
+    executedAt: redactSensitiveText(asString(record.executedAt) || ''),
+    result,
+    exitCode,
+    truncated,
+    hasDetails: record.hasDetails === true,
+    ...(legacyDetail ? { legacyDetail } : {}),
     status: status === 'success' || status === 'failed' || status === 'pending' || status === 'denied' ? status : 'pending',
     approval: approval === 'not-required' || approval === 'pending' || approval === 'approved' || approval === 'denied' ? approval : 'pending',
   }
@@ -550,6 +606,25 @@ export async function fetchAiTerminalSnapshot(invokeFn: AiInvoke): Promise<AiTer
   }
 }
 
+export async function fetchAiExecutionDetail(invokeFn: AiInvoke, id: string): Promise<AiExecutionDetail> {
+  const raw = await invokeFn<unknown>('ai_terminal_execution_get', { id })
+  if (!raw || typeof raw !== 'object') throw new Error('Invalid execution detail response')
+  const record = raw as Record<string, unknown>
+  if (record.id !== id || typeof record.stdout !== 'string' || typeof record.stderr !== 'string') {
+    throw new Error('Invalid execution detail response')
+  }
+  return {
+    id,
+    stdout: redactSensitiveText(record.stdout),
+    stderr: redactSensitiveText(record.stderr),
+    exitCode: normalizeExitCode(record.exitCode),
+    error: typeof record.error === 'string' ? redactSensitiveText(record.error) : null,
+    truncated: record.truncated === true,
+    stdoutTruncated: record.stdoutTruncated === true,
+    stderrTruncated: record.stderrTruncated === true,
+  }
+}
+
 export async function fetchAiAuthorizations(invokeFn: AiInvoke): Promise<AiAuthorization[]> {
   try {
     return normalizeAiAuthorizations(await invokeFn<unknown>('ai_terminal_authorizations_get'))
@@ -575,10 +650,51 @@ export async function persistAiAuthorizations(invokeFn: AiInvoke, authorizations
   }
 }
 
+function tryRedactJsonString(raw: string): string | null {
+  try {
+    let changed = false
+    const parsed: unknown = JSON.parse(raw, (key: string, item: unknown) => {
+      if (/(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key|credential)/i.test(key)) {
+        changed = true
+        return '***'
+      }
+      if (typeof item === 'string') {
+        const safe = redactSensitiveText(item)
+        if (safe !== item) changed = true
+        return safe
+      }
+      return item
+    })
+    return changed ? JSON.stringify(parsed) : raw
+  } catch {
+    return null
+  }
+}
+
 export function redactSensitiveText(value: string): string {
+  // Structured MCP output may contain JSON encoded again in content[].text,
+  // optionally preceded by a log prefix (e.g. "MCP output:\n{...}").
+  if (/^\s*[\[{]/.test(value)) {
+    const redactedJson = tryRedactJsonString(value)
+    if (redactedJson !== null) return redactedJson
+  } else {
+    const lineJsonMatch = /(?:^|\n)([ \t]*[\[{])/.exec(value)
+    if (lineJsonMatch) {
+      const start = lineJsonMatch.index + (lineJsonMatch[0].startsWith('\n') ? 1 : 0)
+      const tailRedacted = tryRedactJsonString(value.slice(start))
+      if (tailRedacted !== null) {
+        return redactSensitiveText(value.slice(0, start)) + tailRedacted
+      }
+    }
+  }
   return value
-    .replace(/((?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key)\s*[=:]\s*)([^\s,;]+)/gi, '$1***')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1***')
+    // Redact complete PEM blocks (including literal \\n in JSON) and incomplete keys.
+    .replace(/-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gi, '***')
+    // Consume whole quoted values, including escaped quotes and embedded spaces.
+    // The EOF alternatives fail closed for incomplete quoted credential values.
+    .replace(/((?:["']?\b)[\w-]*(?:password|passwd|passphrase|token|secret|api[_-]?key|private[_-]?key|credential)[\w-]*["']?\s*[=:]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s,;}\]]+)/gi, '$1***')
+    .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1***')
+    .replace(/\bmcp_[A-Za-z0-9_-]{8,}\b/g, '***')
 }
 
 export function formatAiDateTime(value: string | null): string {

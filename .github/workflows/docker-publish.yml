@@ -1,8 +1,8 @@
 name: Docker Publish (GHCR)
 
 on:
-  # Publish from main only. Version tags on the image come from package.json,
-  # so a Git tag/release does not need to rebuild the same commit again.
+  # Test main automatically; image publication requires manual dispatch on main.
+  # Image version tags come from package.json, not from a Git tag/release.
   push:
     branches: [main]
   workflow_dispatch:
@@ -62,6 +62,7 @@ jobs:
 
   build:
     name: Build and push multi-arch image
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 90

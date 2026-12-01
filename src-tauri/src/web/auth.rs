@@ -49,6 +49,7 @@ pub struct Auth {
 
 #[derive(Debug, Clone)]
 pub struct SessionRow {
+    pub token_hash: String,
     pub username: String,
     pub csrf: String,
 }
@@ -398,7 +399,7 @@ impl Auth {
                         params![now, token_hash],
                     );
                 }
-                Some(SessionRow { username, csrf })
+                Some(SessionRow { token_hash, username, csrf })
             }
             Some(_) => {
                 let _ = conn.execute(
@@ -409,6 +410,37 @@ impl Auth {
             }
             None => None,
         }
+    }
+
+    pub fn session_exists_by_hash(&self, token_hash: &str) -> bool {
+        let now = now_secs();
+        let Ok(conn) = self.db.lock() else {
+            return false;
+        };
+        let expires: Option<i64> = conn
+            .query_row(
+                "SELECT expires_at FROM web_sessions WHERE token_hash = ?1",
+                params![token_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match expires {
+            Some(expires_at) if expires_at > now => true,
+            Some(_) => {
+                let _ = conn.execute(
+                    "DELETE FROM web_sessions WHERE token_hash = ?1",
+                    params![token_hash],
+                );
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub fn token_hash_from_headers(headers: &HeaderMap) -> Option<String> {
+        Self::session_token_from_headers(headers).map(|token| sha256_hex(&token))
     }
 
     pub fn session_from_headers(&self, headers: &HeaderMap) -> Option<SessionRow> {
@@ -638,12 +670,19 @@ pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
     if !origin_allowed(&state.allowed_origins, &headers, state.trust_proxy) {
         return json_error(StatusCode::FORBIDDEN, "来源校验失败 / Origin not allowed");
     }
+    let mut owner_hash = None;
     if let Some(session) = state.auth.session_from_headers(&headers) {
         if let Err(response) = require_csrf(&session, &headers) {
             return response;
         }
+        owner_hash = Some(session.token_hash);
+    } else if let Some(hash) = Auth::token_hash_from_headers(&headers) {
+        owner_hash = Some(hash);
     }
     state.auth.delete_session_from_headers(&headers);
+    if let Some(hash) = owner_hash {
+        state.web_sessions.retire_owner(&state.ctx, &hash).await;
+    }
     let cookie = state.auth.clear_cookie();
     let mut response = Json(json!({ "ok": true })).into_response();
     if let Ok(value) = HeaderValue::from_str(&cookie) {

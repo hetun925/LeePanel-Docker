@@ -1,0 +1,1181 @@
+//! Real loopback SSH2 + HTTP/WebSocket + MCP end-to-end integration tests.
+//!
+//! Spins up:
+//! 1. An ephemeral `russh::server` SSH2 server on `127.0.0.1:0` with a runtime-
+//!    generated Ed25519 host key, runtime-generated password, stateful PTY
+//!    interactive shell (tracking auth/PTY/shell/run_once counts and shell PID),
+//!    and exec support for all seven MCP tools.
+//! 2. The real Axum web router (`build_router`) on `127.0.0.1:0` backed by an
+//!    isolated temporary SQLite database and credential vault.
+//!
+//! Zero production files, databases, keys, or remote hosts are ever touched.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use russh::server::{Auth as SshAuth, Handler as ServerHandler, Msg, Session as ServerSession};
+use russh::{Channel, ChannelId, CryptoVec, Pty};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::config::{ConfigManager, Connection};
+use crate::db::KnownHostsManager;
+use crate::runtime::AppHandle;
+use crate::ssh::SshManager;
+use crate::tunnel::TunnelManager;
+use crate::web::{auth, build_router, mcp, sessions::WebSessionRegistry, AppState};
+use crate::{HostKeyPending, TfaCodePending, WebContext};
+
+struct FixtureMetrics {
+    auth_count: AtomicUsize,
+    pty_count: AtomicUsize,
+    shell_count: AtomicUsize,
+    run_once_count: AtomicUsize,
+    restart_count: AtomicUsize,
+    next_shell_pid: AtomicUsize,
+}
+
+impl FixtureMetrics {
+    fn new() -> Self {
+        Self {
+            auth_count: AtomicUsize::new(0),
+            pty_count: AtomicUsize::new(0),
+            shell_count: AtomicUsize::new(0),
+            run_once_count: AtomicUsize::new(0),
+            restart_count: AtomicUsize::new(0),
+            next_shell_pid: AtomicUsize::new(1000),
+        }
+    }
+}
+
+struct FixtureSshHandler {
+    expected_user: String,
+    expected_password: String,
+    metrics: Arc<FixtureMetrics>,
+    shell_pid: usize,
+    env_vars: HashMap<String, String>,
+    line_buf: String,
+}
+
+#[async_trait]
+impl ServerHandler for FixtureSshHandler {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<SshAuth, Self::Error> {
+        if user == self.expected_user && password == self.expected_password {
+            self.metrics.auth_count.fetch_add(1, Ordering::SeqCst);
+            Ok(SshAuth::Accept)
+        } else {
+            Ok(SshAuth::Reject {
+                proceed_with_methods: None,
+            })
+        }
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        _session: &mut ServerSession,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(Pty, u32)],
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        self.metrics.pty_count.fetch_add(1, Ordering::SeqCst);
+        session.channel_success(channel);
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        self.metrics.shell_count.fetch_add(1, Ordering::SeqCst);
+        self.shell_pid = self.metrics.next_shell_pid.fetch_add(1, Ordering::SeqCst) + 1;
+        session.channel_success(channel);
+        let banner = format!("FIXTURE_SHELL_READY PID={}\r\n$ ", self.shell_pid);
+        session.data(channel, CryptoVec::from(banner.into_bytes()));
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        let text = String::from_utf8_lossy(data);
+        for ch in text.chars() {
+            if ch == '\r' || ch == '\n' {
+                let raw_cmd = std::mem::take(&mut self.line_buf);
+                // Strip any terminal CSI escape sequences (e.g. bracketed paste / focus / DA replies)
+                let mut cmd = String::with_capacity(raw_cmd.len());
+                let mut chars = raw_cmd.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c == '\x1b' {
+                        if chars.peek() == Some(&'[') {
+                            chars.next();
+                            for esc in chars.by_ref() {
+                                if ('@'..='~').contains(&esc) {
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if !c.is_control() {
+                        cmd.push(c);
+                    }
+                }
+                let cmd = cmd.trim().to_string();
+                if cmd.is_empty() {
+                    session.data(channel, CryptoVec::from(b"\r\n$ ".to_vec()));
+                    continue;
+                }
+                let mut reply = String::new();
+                for part in cmd.split("&&") {
+                    let p = part.trim();
+                    if let Some(rest) = p.strip_prefix("export ") {
+                        if let Some((k, v)) = rest.split_once('=') {
+                            self.env_vars.insert(k.trim().to_string(), v.trim().to_string());
+                        }
+                    } else if p == "run_once" {
+                        let count = self.metrics.run_once_count.fetch_add(1, Ordering::SeqCst) + 1;
+                        reply.push_str(&format!("RUN_ONCE_COUNT={}\r\n", count));
+                    } else if p == "show_state" {
+                        let marker = self
+                            .env_vars
+                            .get("RELOAD_MARKER")
+                            .cloned()
+                            .unwrap_or_else(|| "NONE".to_string());
+                        reply.push_str(&format!(
+                            "STATE_PID={} STATE_MARKER={}\r\n",
+                            self.shell_pid, marker
+                        ));
+                    } else if let Some(msg) = p.strip_prefix("echo ") {
+                        reply.push_str(&format!("{}\r\n", msg));
+                    } else {
+                        reply.push_str(&format!("RAN:{}\r\n", p));
+                    }
+                }
+                reply.push_str("$ ");
+                session.data(channel, CryptoVec::from(reply.into_bytes()));
+            } else {
+                self.line_buf.push(ch);
+            }
+        }
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut ServerSession,
+    ) -> Result<(), Self::Error> {
+        let cmd = String::from_utf8_lossy(data).trim().to_string();
+        session.channel_success(channel);
+
+        let (stdout, stderr, exit_code): (String, String, u32) =
+            if cmd.starts_with("uptime; free -m; df -h") {
+                (
+                    "up 10 days\nMem: 4096 total\npassword=STATUS_SECRET_SHOULD_REDACT\n/dev/sda1 20%\n"
+                        .to_string(),
+                    String::new(),
+                    0,
+                )
+            } else if cmd == "uptime" {
+                // Produce > 40 KiB UTF-8 stdout + stderr + secret to test separate
+                // budgets, truncation flags, and redaction end-to-end.
+                let mut big = String::from("up 42 days\npassword=EXEC_SECRET_999\n");
+                big.push_str(&"😀".repeat(11_000)); // 44 KiB UTF-8
+                (
+                    big,
+                    "stderr diagnostic line\nBearer MCP_STDERR_SECRET_123\n".to_string(),
+                    0,
+                )
+            } else if cmd == "id" {
+                ("uid=1000(fixture)\n".to_string(), "minor warn\n".to_string(), 7)
+            } else if cmd.starts_with("docker ps -a --format") {
+                (
+                    "abc123def456|||demo-nginx|||nginx:1.27|||Up 3 hours|||running|||80/tcp|||2026-11-30\n"
+                        .to_string(),
+                    String::new(),
+                    0,
+                )
+            } else if cmd.starts_with("docker logs --tail ") {
+                (
+                    "nginx started ok\nAPI_KEY=DOCKER_LOG_SECRET\nrequest 200\n".to_string(),
+                    "stderr notice\n".to_string(),
+                    0,
+                )
+            } else if cmd.starts_with("docker restart ") {
+                let count = self.metrics.restart_count.fetch_add(1, Ordering::SeqCst) + 1;
+                (format!("restarted count={}\n", count), String::new(), 0)
+            } else if cmd.starts_with("journalctl -n ") {
+                (
+                    concat!(
+                        "Dec 01 kernel: ok\n-----BEGIN ",
+                        "RSA ",
+                        "PRIVATE KEY-----\nJOURNAL_PEM_SECRET\n-----END ",
+                        "RSA ",
+                        "PRIVATE KEY-----\nDec 01 systemd: ready\n"
+                    )
+                    .to_string(),
+                    String::new(),
+                    0,
+                )
+            } else {
+                (String::new(), format!("unsupported fixture command: {}", cmd), 1)
+            };
+
+        if !stdout.is_empty() {
+            session.data(channel, CryptoVec::from(stdout.into_bytes()));
+        }
+        if !stderr.is_empty() {
+            session.extended_data(channel, 1, CryptoVec::from(stderr.into_bytes()));
+        }
+        session.exit_status_request(channel, exit_code);
+        session.eof(channel);
+        session.close(channel);
+        Ok(())
+    }
+}
+
+struct FixtureSshServer {
+    port: u16,
+    username: String,
+    password: String,
+    host_key_type: String,
+    host_key_fingerprint: String,
+    host_key_blob: String,
+    metrics: Arc<FixtureMetrics>,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+async fn start_fixture_ssh_server() -> FixtureSshServer {
+    use russh_keys::PublicKeyBase64;
+    let key = russh_keys::key::KeyPair::generate_ed25519().expect("ed25519 key");
+    let pubkey = key.clone_public_key().expect("public key");
+    let host_key_type = pubkey.name().to_string();
+    let host_key_fingerprint = pubkey.fingerprint();
+    let host_key_blob = pubkey.public_key_base64();
+
+    let mut cfg = russh::server::Config::default();
+    cfg.auth_rejection_time = Duration::from_millis(20);
+    cfg.keys.push(key);
+    let config = Arc::new(cfg);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let username = "fixture".to_string();
+    let password = format!("pw_{}", uuid::Uuid::new_v4());
+    let metrics = Arc::new(FixtureMetrics::new());
+
+    let u = username.clone();
+    let p = password.clone();
+    let m = metrics.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _peer)) = listener.accept().await {
+            let cfg = config.clone();
+            let handler = FixtureSshHandler {
+                expected_user: u.clone(),
+                expected_password: p.clone(),
+                metrics: m.clone(),
+                shell_pid: 0,
+                env_vars: HashMap::new(),
+                line_buf: String::new(),
+            };
+            tokio::spawn(async move {
+                let _ = russh::server::run_stream(cfg, stream, handler).await;
+            });
+        }
+    });
+
+    FixtureSshServer {
+        port,
+        username,
+        password,
+        host_key_type,
+        host_key_fingerprint,
+        host_key_blob,
+        metrics,
+        _task: task,
+    }
+}
+
+struct RunningWebServer {
+    addr: SocketAddr,
+    admin_password: String,
+    state: Arc<AppState>,
+    _data_dir: PathBuf,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+static AUTH_INIT_ENV_LOCK: StdMutex<()> = StdMutex::new(());
+
+async fn start_web_server(static_dir: PathBuf) -> RunningWebServer {
+    let data_dir = std::env::temp_dir().join(format!("leepanel-itest-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let _ = crate::vault::init(&data_dir);
+    mcp::init();
+
+    let admin_password = format!("Adm!{}", uuid::Uuid::new_v4());
+    let (db, auth) = {
+        let _guard = AUTH_INIT_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_data_dir = std::env::var_os("LEEPANEL_DATA_DIR");
+        std::env::set_var("LEEPANEL_DATA_DIR", &data_dir);
+        let db = Arc::new(crate::db::init_db().unwrap());
+        match prev_data_dir {
+            Some(v) => std::env::set_var("LEEPANEL_DATA_DIR", v),
+            None => std::env::remove_var("LEEPANEL_DATA_DIR"),
+        }
+        std::env::set_var("LEEPANEL_ADMIN_PASSWORD", &admin_password);
+        let auth = auth::init(db.clone(), false).unwrap();
+        (db, auth)
+    };
+    let ssh_mgr = Arc::new(AsyncMutex::new(SshManager::new()));
+    let tunnel_mgr = Arc::new(AsyncMutex::new(TunnelManager::new()));
+    let host_key_pending: HostKeyPending = Arc::new(StdMutex::new(HashMap::new()));
+    let tfa_code_pending: TfaCodePending = Arc::new(StdMutex::new(HashMap::new()));
+    let app = AppHandle::new(
+        db.clone(),
+        ssh_mgr.clone(),
+        tunnel_mgr.clone(),
+        host_key_pending.clone(),
+        tfa_code_pending.clone(),
+    );
+    let ctx = WebContext {
+        db: db.clone(),
+        ssh_mgr,
+        tunnel_mgr,
+        host_key_pending,
+        tfa_code_pending,
+        app,
+        data_dir: data_dir.clone(),
+    };
+    let web_sessions = Arc::new(WebSessionRegistry::new());
+    let state = Arc::new(AppState {
+        ctx,
+        auth,
+        web_sessions,
+        allowed_origins: vec![],
+        trust_proxy: false,
+        static_dir,
+    });
+    let router = build_router(state.clone(), false);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    RunningWebServer {
+        addr,
+        admin_password,
+        state,
+        _data_dir: data_dir,
+        _task: task,
+    }
+}
+
+struct HttpReply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+async fn http_request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> HttpReply {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let payload = body.unwrap_or("");
+    let mut req = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
+        method, path, addr
+    );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    req.push_str("\r\n");
+    req.push_str(payload);
+    stream.write_all(req.as_bytes()).await.unwrap();
+
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    let raw = String::from_utf8_lossy(&buf);
+    let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("HTTP/1.1 500");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(500);
+    let mut headers = Vec::new();
+    let mut chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vl = v.trim().to_string();
+            if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+            headers.push((kl, vl));
+        }
+    }
+    let body = if chunked {
+        decode_chunked(rest)
+    } else {
+        rest.to_string()
+    };
+    HttpReply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn decode_chunked(input: &str) -> String {
+    let mut out = String::new();
+    let mut rest = input;
+    while let Some((size_hex, after)) = rest.split_once("\r\n") {
+        let Ok(len) = usize::from_str_radix(size_hex.trim(), 16) else {
+            break;
+        };
+        if len == 0 {
+            break;
+        }
+        if after.len() < len {
+            out.push_str(after);
+            break;
+        }
+        out.push_str(&after[..len]);
+        rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
+    }
+    out
+}
+
+async fn login_web(addr: SocketAddr, password: &str) -> (String, String) {
+    let body = json!({ "password": password }).to_string();
+    let reply = http_request(addr, "POST", "/api/auth/login", &[], Some(&body)).await;
+    assert_eq!(reply.status, 200, "login failed: {}", reply.body);
+    let cookie = reply
+        .headers
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .map(|(_, v)| v.split(';').next().unwrap().to_string())
+        .expect("session cookie");
+    let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+    let csrf = parsed["csrfToken"].as_str().unwrap().to_string();
+    (cookie, csrf)
+}
+
+async fn invoke_web(
+    addr: SocketAddr,
+    cookie: &str,
+    csrf: &str,
+    command: &str,
+    args: Value,
+) -> (u16, Value) {
+    let body = json!({ "command": command, "args": args }).to_string();
+    let reply = http_request(
+        addr,
+        "POST",
+        "/api/invoke",
+        &[("Cookie", cookie), ("X-CSRF-Token", csrf)],
+        Some(&body),
+    )
+    .await;
+    let parsed: Value = serde_json::from_str(&reply.body).unwrap_or(json!({ "raw": reply.body }));
+    (reply.status, parsed)
+}
+
+#[tokio::test]
+async fn real_ssh_session_recovery_and_isolation_e2e() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+
+    // Pre-trust loopback host key in known_hosts just as after first-contact TOFU.
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(
+            &conn,
+            "127.0.0.1",
+            &ssh.host_key_type,
+            &ssh.host_key_fingerprint,
+            &ssh.host_key_blob,
+            1,
+        )
+        .unwrap();
+    }
+
+    let (cookie_a, csrf_a) = login_web(web.addr, &web.admin_password).await;
+    let (cookie_b, csrf_b) = login_web(web.addr, &web.admin_password).await;
+
+    // 1. Connect real SSH2 session under Login A.
+    let (status, connect_resp) = invoke_web(
+        web.addr,
+        &cookie_a,
+        &csrf_a,
+        "ssh_connect",
+        json!({
+            "config": {
+                "configId": "srv-loopback",
+                "name": "LoopbackSSH",
+                "host": "127.0.0.1",
+                "port": ssh.port,
+                "username": ssh.username,
+                "password": ssh.password,
+                "cols": 80,
+                "rows": 24,
+                "authMode": "direct_root"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "ssh_connect failed: {}", connect_resp);
+    let sid = connect_resp["data"].as_str().unwrap().to_string();
+    // Wait for server-side PTY + shell_request handshake and initial shell banner
+    // (russh queues request_pty/request_shell asynchronously on the channel).
+    for _ in 0..40 {
+        let (out, _) = web.state.ctx.app.recent_output_with_sequence(&sid);
+        if out.contains("FIXTURE_SHELL_READY") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 1);
+    assert_eq!(ssh.metrics.pty_count.load(Ordering::SeqCst), 1);
+    assert_eq!(ssh.metrics.shell_count.load(Ordering::SeqCst), 1);
+
+    // 2. Execute command #1 in the live interactive shell (sets shell state + increments run_once).
+    let (s_in, _) = invoke_web(
+        web.addr,
+        &cookie_a,
+        &csrf_a,
+        "ssh_input",
+        json!({
+            "sessionId": sid,
+            "data": "export RELOAD_MARKER=SURVIVED_925 && run_once && show_state\r"
+        }),
+    )
+    .await;
+    assert_eq!(s_in, 200);
+
+    // Wait for output to be captured into the backend replay buffer.
+    let mut output_before = String::new();
+    for _ in 0..40 {
+        let (out, _seq) = web.state.ctx.app.recent_output_with_sequence(&sid);
+        if out.contains("STATE_MARKER=SURVIVED_925") {
+            output_before = out;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        output_before.contains("STATE_PID=1001 STATE_MARKER=SURVIVED_925"),
+        "expected initial shell output, got: {}",
+        output_before
+    );
+    assert_eq!(ssh.metrics.run_once_count.load(Ordering::SeqCst), 1);
+
+    // 3. Simulate browser page reload under Login A: call ONLY `ssh_sessions_list`.
+    let (s_list, list_resp) =
+        invoke_web(web.addr, &cookie_a, &csrf_a, "ssh_sessions_list", json!({})).await;
+    assert_eq!(s_list, 200);
+    let list = list_resp["data"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["sessionId"], json!(sid));
+    assert_eq!(list[0]["configId"], json!("srv-loopback"));
+    assert!(list[0]["output"].as_str().unwrap().contains("SURVIVED_925"));
+    assert!(list[0]["outputSequence"].as_u64().unwrap() >= 1);
+    // Must never leak password/credentials in recovery descriptor.
+    let serialized_list = list_resp.to_string();
+    assert!(!serialized_list.contains(&ssh.password));
+    // Must NOT have created a second SSH connection, PTY, shell, or re-run the command!
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 1);
+    assert_eq!(ssh.metrics.pty_count.load(Ordering::SeqCst), 1);
+    assert_eq!(ssh.metrics.shell_count.load(Ordering::SeqCst), 1);
+    assert_eq!(ssh.metrics.run_once_count.load(Ordering::SeqCst), 1);
+
+    // 4. Execute command #2 on the recovered SAME shell -> proves same PID & env survived!
+    let (s_in2, _) = invoke_web(
+        web.addr,
+        &cookie_a,
+        &csrf_a,
+        "ssh_input",
+        json!({ "sessionId": sid, "data": "echo AFTER_RELOAD && show_state\r" }),
+    )
+    .await;
+    assert_eq!(s_in2, 200);
+    let mut output_after = String::new();
+    for _ in 0..40 {
+        let (out, _) = web.state.ctx.app.recent_output_with_sequence(&sid);
+        if out.contains("AFTER_RELOAD") && out.matches("STATE_PID=1001 STATE_MARKER=SURVIVED_925").count() >= 2 {
+            output_after = out;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        output_after.matches("STATE_PID=1001 STATE_MARKER=SURVIVED_925").count() >= 2,
+        "recovered shell did not preserve PID/state: {}",
+        output_after
+    );
+
+    // 5. Same-username Login B is strictly isolated: sees empty list & gets 403 on invoke/transfer.
+    let (s_list_b, list_b) =
+        invoke_web(web.addr, &cookie_b, &csrf_b, "ssh_sessions_list", json!({})).await;
+    assert_eq!(s_list_b, 200);
+    assert_eq!(list_b["data"], json!([]));
+
+    let (s_hijack, _) = invoke_web(
+        web.addr,
+        &cookie_b,
+        &csrf_b,
+        "ssh_input",
+        json!({ "sessionId": sid, "data": "echo HIJACK\r" }),
+    )
+    .await;
+    assert_eq!(s_hijack, 403);
+
+    let dl_hijack = http_request(
+        web.addr,
+        "GET",
+        &format!("/api/transfer/download?sessionId={}&remotePath=/etc/hosts", sid),
+        &[("Cookie", &cookie_b)],
+        None,
+    )
+    .await;
+    assert_eq!(dl_hijack.status, 403);
+
+    // 6. Manual disconnect -> must NOT restore after reload!
+    let (s_disc, _) = invoke_web(
+        web.addr,
+        &cookie_a,
+        &csrf_a,
+        "ssh_disconnect",
+        json!({ "sessionId": sid }),
+    )
+    .await;
+    assert_eq!(s_disc, 200);
+    let (_, list_after_disc) =
+        invoke_web(web.addr, &cookie_a, &csrf_a, "ssh_sessions_list", json!({})).await;
+    assert_eq!(list_after_disc["data"], json!([]));
+
+    // 7. Connect a second session under Login A, then logout -> session retired immediately!
+    let (s_c2, c2_resp) = invoke_web(
+        web.addr,
+        &cookie_a,
+        &csrf_a,
+        "ssh_connect",
+        json!({
+            "config": {
+                "configId": "srv-loopback",
+                "name": "LoopbackSSH",
+                "host": "127.0.0.1",
+                "port": ssh.port,
+                "username": ssh.username,
+                "password": ssh.password,
+                "cols": 80,
+                "rows": 24,
+                "authMode": "direct_root"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(s_c2, 200);
+    let sid2 = c2_resp["data"].as_str().unwrap().to_string();
+    let logout_reply = http_request(
+        web.addr,
+        "POST",
+        "/api/auth/logout",
+        &[("Cookie", &cookie_a), ("X-CSRF-Token", &csrf_a)],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(logout_reply.status, 200);
+    assert!(web.state.ctx.ssh_mgr.lock().await.get_session(&sid2).is_err());
+
+    let (s_after_logout, _) =
+        invoke_web(web.addr, &cookie_a, &csrf_a, "ssh_sessions_list", json!({})).await;
+    assert_eq!(s_after_logout, 401);
+}
+
+#[tokio::test]
+async fn real_ssh_mcp_seven_tools_approval_truncation_redaction_e2e() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+
+    // Trust loopback host key & save server connection with vaulted password.
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(
+            &conn,
+            "127.0.0.1",
+            &ssh.host_key_type,
+            &ssh.host_key_fingerprint,
+            &ssh.host_key_blob,
+            1,
+        )
+        .unwrap();
+        ConfigManager::save(
+            &conn,
+            &Connection {
+                id: "srv-mcp".to_string(),
+                name: "McpFixture".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: ssh.port,
+                username: ssh.username.clone(),
+                auth_type: "password".to_string(),
+                key_path: None,
+                password: None,
+                passphrase: None,
+                remember_me: true,
+                has_password: Some(true),
+                has_passphrase: Some(false),
+                auth_mode: "direct_root".to_string(),
+                sudo_password_mode: "ask".to_string(),
+                sudo_password: None,
+                has_sudo_password: Some(false),
+            },
+        )
+        .unwrap();
+    }
+    crate::credentials::store_set("srv-mcp", crate::credentials::CredKind::Password, &ssh.password)
+        .unwrap();
+
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+
+    // Create MCP token and authorize all 7 tools.
+    let (s_tok, tok_resp) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_create_token",
+        json!({ "name": "IntegrationClient" }),
+    )
+    .await;
+    assert_eq!(s_tok, 200);
+    let token_id = tok_resp["data"]["id"].as_str().unwrap().to_string();
+    let raw_token = tok_resp["data"]["token"].as_str().unwrap().to_string();
+    let bearer = format!("Bearer {}", raw_token);
+
+    let (s_auth, _) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_authorizations_set",
+        json!({
+            "authorizations": [{
+                "tokenId": token_id,
+                "serverId": "srv-mcp",
+                "serverName": "McpFixture",
+                "host": "127.0.0.1",
+                "username": ssh.username,
+                "tools": [
+                    "ssh_list_servers",
+                    "ssh_get_status",
+                    "ssh_exec",
+                    "docker_list",
+                    "docker_logs",
+                    "docker_restart",
+                    "system_logs"
+                ],
+                "commandPolicy": "approval-required",
+                "requireApproval": true,
+                "expiresAt": null
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(s_auth, 200);
+
+    let call_mcp = |id: u32, name: &str, arguments: Value| {
+        let addr = web.addr;
+        let authz = bearer.clone();
+        let name = name.to_string();
+        async move {
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            })
+            .to_string();
+            let reply = http_request(
+                addr,
+                "POST",
+                "/api/mcp",
+                &[("Authorization", &authz)],
+                Some(&body),
+            )
+            .await;
+            let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+            (reply.status, parsed)
+        }
+    };
+
+    // Tool 1: ssh_list_servers
+    let (st1, r1) = call_mcp(1, "ssh_list_servers", json!({})).await;
+    assert_eq!(st1, 200);
+    assert_eq!(r1["result"]["isError"], json!(false));
+    assert!(r1["result"]["content"][0]["text"].as_str().unwrap().contains("srv-mcp"));
+    assert!(!r1.to_string().contains(&ssh.password));
+
+    // Reject extra unknown argument on ssh_exec.
+    let (st_extra, r_extra) = call_mcp(
+        2,
+        "ssh_exec",
+        json!({ "serverId": "srv-mcp", "command": "uptime", "extraField": "bad" }),
+    )
+    .await;
+    assert_eq!(st_extra, 200);
+    assert_eq!(r_extra["result"]["isError"], json!(true));
+    assert!(r_extra["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("unknown argument"));
+
+    // Tool 2: ssh_get_status (redacts password line)
+    let (st2, r2) = call_mcp(3, "ssh_get_status", json!({ "serverId": "srv-mcp" })).await;
+    assert_eq!(st2, 200);
+    assert_eq!(r2["result"]["isError"], json!(false));
+    let txt2 = r2["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt2.contains("up 10 days"));
+    assert!(!txt2.contains("STATUS_SECRET_SHOULD_REDACT"));
+
+    // Tool 3: ssh_exec (requires approval -> approve -> executes with >40 KiB UTF-8 stdout + stderr + secrets -> replay blocked)
+    let (st3a, r3a) = call_mcp(
+        4,
+        "ssh_exec",
+        json!({ "serverId": "srv-mcp", "command": "uptime" }),
+    )
+    .await;
+    assert_eq!(st3a, 200);
+    let pending_json: Value =
+        serde_json::from_str(r3a["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(pending_json["status"], json!("pending_approval"));
+    let approval_id = pending_json["approvalId"].as_str().unwrap().to_string();
+
+    let (s_app, _) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_approve",
+        json!({ "id": approval_id }),
+    )
+    .await;
+    assert_eq!(s_app, 200);
+
+    let (st3b, r3b) = call_mcp(
+        5,
+        "ssh_exec",
+        json!({ "serverId": "srv-mcp", "command": "uptime" }),
+    )
+    .await;
+    assert_eq!(st3b, 200);
+    assert_eq!(r3b["result"]["isError"], json!(false));
+    let txt3b = r3b["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt3b.contains("stdout truncated"));
+    assert!(txt3b.contains("stderr diagnostic line"));
+    assert!(!txt3b.contains("EXEC_SECRET_999"));
+    assert!(!txt3b.contains("MCP_STDERR_SECRET_123"));
+
+    // Replay same call: MUST require a NEW approval!
+    let (st3c, r3c) = call_mcp(
+        6,
+        "ssh_exec",
+        json!({ "serverId": "srv-mcp", "command": "uptime" }),
+    )
+    .await;
+    assert_eq!(st3c, 200);
+    let replay_json: Value =
+        serde_json::from_str(r3c["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(replay_json["status"], json!("pending_approval"));
+
+    // Tool 4: docker_list
+    let (st4, r4) = call_mcp(7, "docker_list", json!({ "serverId": "srv-mcp" })).await;
+    assert_eq!(st4, 200);
+    assert!(r4["result"]["content"][0]["text"].as_str().unwrap().contains("demo-nginx"));
+
+    // Tool 5: docker_logs
+    let (st5, r5) = call_mcp(
+        8,
+        "docker_logs",
+        json!({ "serverId": "srv-mcp", "container": "demo-nginx", "tail": 50 }),
+    )
+    .await;
+    assert_eq!(st5, 200);
+    let txt5 = r5["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt5.contains("nginx started ok"));
+    assert!(!txt5.contains("DOCKER_LOG_SECRET"));
+
+    // Tool 6: docker_restart (requires approval -> approve -> restarts ONCE)
+    let (st6a, r6a) = call_mcp(
+        9,
+        "docker_restart",
+        json!({ "serverId": "srv-mcp", "container": "demo-nginx" }),
+    )
+    .await;
+    assert_eq!(st6a, 200);
+    let p6: Value =
+        serde_json::from_str(r6a["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let app6 = p6["approvalId"].as_str().unwrap().to_string();
+    let (s_app6, _) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_approve",
+        json!({ "id": app6 }),
+    )
+    .await;
+    assert_eq!(s_app6, 200);
+    let (st6b, r6b) = call_mcp(
+        10,
+        "docker_restart",
+        json!({ "serverId": "srv-mcp", "container": "demo-nginx" }),
+    )
+    .await;
+    assert_eq!(st6b, 200);
+    assert!(r6b["result"]["content"][0]["text"].as_str().unwrap().contains("restarted count=1"));
+    assert_eq!(ssh.metrics.restart_count.load(Ordering::SeqCst), 1);
+
+    // Tool 7: system_logs (PEM private key block redacted completely)
+    let (st7, r7) = call_mcp(
+        11,
+        "system_logs",
+        json!({ "serverId": "srv-mcp", "lines": 20 }),
+    )
+    .await;
+    assert_eq!(st7, 200);
+    let txt7 = r7["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt7.contains("systemd: ready"));
+    assert!(!txt7.contains("JOURNAL_PEM_SECRET"));
+
+    // Verify status() returns concise summaries only and ai_terminal_execution_get returns full detail.
+    let (s_st, st_resp) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(s_st, 200);
+    let execs = st_resp["data"]["executions"].as_array().unwrap();
+    let uptime_exec = execs
+        .iter()
+        .find(|e| e["tool"] == "ssh_exec" && e["command"] == "uptime")
+        .expect("uptime execution record");
+    assert_eq!(uptime_exec["truncated"], json!(true));
+    assert_eq!(uptime_exec["hasDetails"], json!(true));
+    assert_eq!(uptime_exec["exitCode"], json!(0));
+    assert!(uptime_exec.get("stdout").is_none());
+    assert!(uptime_exec["result"].as_str().unwrap().chars().count() <= 512);
+
+    let exec_id = uptime_exec["id"].as_str().unwrap();
+    let (s_det, det_resp) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_execution_get",
+        json!({ "id": exec_id }),
+    )
+    .await;
+    assert_eq!(s_det, 200);
+    assert_eq!(det_resp["data"]["id"], json!(exec_id));
+    assert_eq!(det_resp["data"]["stdoutTruncated"], json!(true));
+    assert_eq!(det_resp["data"]["stderrTruncated"], json!(false));
+    assert!(det_resp["data"]["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("stderr diagnostic line"));
+    assert!(!det_resp.to_string().contains("EXEC_SECRET_999"));
+    assert!(!det_resp.to_string().contains("MCP_STDERR_SECRET_123"));
+
+    // Revoke token -> subsequent MCP call must return 401.
+    let (s_rev, _) = invoke_web(
+        web.addr,
+        &cookie,
+        &csrf,
+        "ai_terminal_revoke_token",
+        json!({ "id": token_id }),
+    )
+    .await;
+    assert_eq!(s_rev, 200);
+    let (st_after_rev, _) = call_mcp(12, "ssh_list_servers", json!({})).await;
+    assert_eq!(st_after_rev, 401);
+}
+
+/// Real headless Chrome browser reload acceptance test (opt-in via
+/// `LEEPANEL_CHROME_E2E=1` so headless CI runners without Chrome stay green).
+#[tokio::test]
+async fn real_chrome_browser_reload_ssh_and_ai_terminal_e2e() {
+    if std::env::var("LEEPANEL_CHROME_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    let script = std::env::var("LEEPANEL_CHROME_E2E_SCRIPT")
+        .expect("LEEPANEL_CHROME_E2E_SCRIPT must point to the browser acceptance runner");
+    let dist_dir = std::env::var("LEEPANEL_DIST_DIR")
+        .map(PathBuf::from)
+        .expect("LEEPANEL_DIST_DIR must point to compiled dist/");
+
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(dist_dir).await;
+
+    // Pre-trust loopback host key & save loopback server in SQLite/vault so
+    // the browser clicks Connect directly from the sidebar.
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(
+            &conn,
+            "127.0.0.1",
+            &ssh.host_key_type,
+            &ssh.host_key_fingerprint,
+            &ssh.host_key_blob,
+            1,
+        )
+        .unwrap();
+        ConfigManager::save(
+            &conn,
+            &Connection {
+                id: "srv-browser".to_string(),
+                name: "BrowserFixture".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: ssh.port,
+                username: ssh.username.clone(),
+                auth_type: "password".to_string(),
+                key_path: None,
+                password: None,
+                passphrase: None,
+                remember_me: true,
+                has_password: Some(true),
+                has_passphrase: Some(false),
+                auth_mode: "direct_root".to_string(),
+                sudo_password_mode: "ask".to_string(),
+                sudo_password: None,
+                has_sudo_password: Some(false),
+            },
+        )
+        .unwrap();
+    }
+    crate::credentials::store_set(
+        "srv-browser",
+        crate::credentials::CredKind::Password,
+        &ssh.password,
+    )
+    .unwrap();
+
+    // Seed one truncated MCP execution record so the browser also verifies AI
+    // Terminal summary + lazy detail expansion/collapse end-to-end.
+    let created_tok = mcp::create_token(&web.state.ctx, "BrowserMcp").unwrap();
+    let tok_id = created_tok["id"].as_str().unwrap().to_string();
+    let raw_tok = created_tok["token"].as_str().unwrap().to_string();
+    mcp::set_authorizations(
+        &web.state.ctx,
+        json!([{
+            "tokenId": tok_id,
+            "serverId": "srv-browser",
+            "serverName": "BrowserFixture",
+            "host": "127.0.0.1",
+            "username": ssh.username,
+            "tools": ["ssh_exec", "ssh_list_servers"],
+            "commandPolicy": "read-only",
+            "requireApproval": false,
+            "expiresAt": null
+        }]),
+    )
+    .unwrap();
+    let mcp_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "ssh_exec", "arguments": { "serverId": "srv-browser", "command": "uptime" } }
+    })
+    .to_string();
+    let mcp_reply = http_request(
+        web.addr,
+        "POST",
+        "/api/mcp",
+        &[("Authorization", &format!("Bearer {}", raw_tok))],
+        Some(&mcp_body),
+    )
+    .await;
+    assert_eq!(mcp_reply.status, 200);
+
+    // Run real headless Chrome CDP script against http://127.0.0.1:<port>/
+    let output = tokio::process::Command::new("node")
+        .arg(&script)
+        .env("LEEPANEL_BASE_URL", format!("http://{}", web.addr))
+        .env("LEEPANEL_ADMIN_PASSWORD", &web.admin_password)
+        .output()
+        .await
+        .expect("run node browser E2E script");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "Browser E2E failed (exit {:?}):\nSTDOUT:\n{}\nSTDERR:\n{}",
+        output.status.code(),
+        stdout,
+        stderr
+    );
+    println!("{}", stdout);
+
+    // Authoritative server-side SSH2 counters prove real reload did NOT open a
+    // second interactive SSH session, PTY, or re-run the pre-reload command!
+    // (1 connection from the seeded MCP ssh_exec + 1 interactive browser SSH session)
+    assert_eq!(
+        ssh.metrics.auth_count.load(Ordering::SeqCst),
+        2,
+        "expected exactly 1 MCP auth + 1 browser SSH auth (no reconnect on reload)"
+    );
+    assert_eq!(
+        ssh.metrics.pty_count.load(Ordering::SeqCst),
+        2,
+        "expected exactly 1 MCP PTY + 1 browser PTY (no extra PTY on reload)"
+    );
+    assert_eq!(
+        ssh.metrics.shell_count.load(Ordering::SeqCst),
+        2,
+        "expected exactly 1 MCP shell + 1 browser shell (no extra shell on reload)"
+    );
+    assert_eq!(
+        ssh.metrics.run_once_count.load(Ordering::SeqCst),
+        1,
+        "browser reload must never re-execute the prior command"
+    );
+}
