@@ -981,10 +981,10 @@ mod tests {
         let resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_input".to_string(),
-                args: json!({ "sessionId": "sid-a", "data": "id\n" }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_input",
+                "args": { "sessionId": "sid-a", "data": "id\n" },
+            })))),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -996,10 +996,10 @@ mod tests {
         let tun_resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "tunnel_close".to_string(),
-                args: json!({ "tunnelId": "tun-a" }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "tunnel_close",
+                "args": { "tunnelId": "tun-a" },
+            })))),
         )
         .await;
         assert_eq!(tun_resp.status(), StatusCode::FORBIDDEN);
@@ -1086,10 +1086,10 @@ mod tests {
         let hk_resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_confirm_host_key".to_string(),
-                args: json!({ "sessionId": "sid-handshake", "trusted": true }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_confirm_host_key",
+                "args": { "sessionId": "sid-handshake", "trusted": true },
+            })))),
         )
         .await;
         assert_eq!(hk_resp.status(), StatusCode::FORBIDDEN);
@@ -1098,10 +1098,10 @@ mod tests {
         let tfa_resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_submit_tfa_code".to_string(),
-                args: json!({ "sessionId": "sid-handshake", "code": "123456" }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_submit_tfa_code",
+                "args": { "sessionId": "sid-handshake", "code": "123456" },
+            })))),
         )
         .await;
         assert_eq!(tfa_resp.status(), StatusCode::FORBIDDEN);
@@ -1116,10 +1116,10 @@ mod tests {
         let anon = api::invoke(
             State(state.clone()),
             HeaderMap::new(),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_sessions_list".to_string(),
-                args: json!({}),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_sessions_list",
+                "args": {},
+            })))),
         )
         .await;
         assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
@@ -1127,10 +1127,10 @@ mod tests {
         let resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_a, &csrf_a),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_sessions_list".to_string(),
-                args: json!({}),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_sessions_list",
+                "args": {},
+            })))),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);

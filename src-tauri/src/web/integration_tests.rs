@@ -470,6 +470,7 @@ async fn start_web_server(static_dir: PathBuf) -> RunningWebServer {
         app,
         data_dir: data_dir.clone(),
     };
+    super::ops::init(&ctx).unwrap();
     let web_sessions = Arc::new(WebSessionRegistry::new());
     let state = Arc::new(AppState {
         ctx,
@@ -634,12 +635,76 @@ async fn invoke_web(
 }
 
 #[tokio::test]
+async fn ops_admin_http_requires_session_csrf_origin_and_unique_fields() {
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    let body = r#"{"command":"ops_set_enabled","args":{"enabled":true}}"#;
+    assert_eq!(http_request(web.addr, "POST", "/api/invoke", &[], Some(body)).await.status, 401);
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+    assert_eq!(http_request(web.addr, "POST", "/api/invoke", &[("Cookie", &cookie)], Some(body)).await.status, 403);
+    assert_eq!(http_request(web.addr, "POST", "/api/invoke", &[("Cookie", &cookie), ("X-CSRF-Token", &csrf), ("Origin", "https://untrusted.invalid")], Some(body)).await.status, 403);
+    for invalid in [
+        r#"{"command":"ops_overview","command":"ops_set_enabled","args":{"enabled":true}}"#,
+        r#"{"command":"ops_set_enabled","args":{"enabled":false,"enabled":true}}"#,
+        r#"{"command":"ops_set_enabled","args":{"enabled":true},"extra":true}"#,
+    ] {
+        let response = http_request(web.addr, "POST", "/api/invoke", &[("Cookie", &cookie), ("X-CSRF-Token", &csrf)], Some(invalid)).await;
+        assert_eq!(response.status, 400, "Ambiguous input must fail before dispatch");
+    }
+    let (_, overview) = invoke_web(web.addr, &cookie, &csrf, "ops_overview", json!({})).await;
+    assert_eq!(overview["data"]["enabled"], false);
+    let (status, enabled) = invoke_web(web.addr, &cookie, &csrf, "ops_set_enabled", json!({"enabled":true})).await;
+    assert_eq!(status, 200);
+    assert_eq!(enabled["data"]["enabled"], true);
+    web._task.abort();
+}
+
+#[tokio::test]
+async fn ops_transport_requires_exact_port_and_pinned_key_before_authentication() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    let id = format!("ops-pins-{}", uuid::Uuid::new_v4());
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        let connection: Connection = serde_json::from_value(json!({
+            "id":id,"name":"Pinned fixture","host":"127.0.0.1","port":ssh.port,
+            "username":ssh.username,"auth_type":"password"
+        })).unwrap();
+        ConfigManager::save(&conn, &connection).unwrap();
+        // Legacy host-only records and another port cannot authorize this endpoint.
+        KnownHostsManager::insert(&conn, "127.0.0.1", &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+        KnownHostsManager::insert(&conn, "[127.0.0.1]:22", &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    crate::credentials::store_set(&id, crate::credentials::CredKind::Password, &ssh.password).unwrap();
+    assert!(mcp::ops_identity(&web.state.ctx, &id).is_err());
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type, "incorrect-pinned-fingerprint", "", 1).unwrap();
+    }
+    let wrong_identity = mcp::ops_identity(&web.state.ctx, &id).unwrap();
+    assert!(mcp::ops_remote_exec_bound(&web.state.ctx, &id, "uptime", 5, &wrong_identity).await.is_err());
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 0);
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    // A changed trust record also invalidates the previously captured identity.
+    assert!(mcp::ops_remote_exec_bound(&web.state.ctx, &id, "uptime", 5, &wrong_identity).await.is_err());
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 0);
+    let identity = mcp::ops_identity(&web.state.ctx, &id).unwrap();
+    let (_, _, code) = mcp::ops_remote_exec_bound(&web.state.ctx, &id, "uptime", 5, &identity).await.unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 1);
+    web._task.abort();
+    ssh._task.abort();
+}
+
+#[tokio::test]
 async fn binary_http_sftp_upload_retry_preserves_offset_and_session_ownership() {
     let ssh = start_fixture_ssh_server().await;
     let web = start_web_server(PathBuf::from("nonexistent")).await;
     {
         let conn = web.state.ctx.db.lock().unwrap();
-        KnownHostsManager::insert(&conn, "127.0.0.1", &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
     }
     let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
     let (other_cookie, other_csrf) = login_web(web.addr, &web.admin_password).await;
@@ -678,7 +743,7 @@ async fn real_ssh_session_recovery_and_isolation_e2e() {
         let conn = web.state.ctx.db.lock().unwrap();
         KnownHostsManager::insert(
             &conn,
-            "127.0.0.1",
+            &KnownHostsManager::endpoint("127.0.0.1", ssh.port),
             &ssh.host_key_type,
             &ssh.host_key_fingerprint,
             &ssh.host_key_blob,
@@ -890,7 +955,7 @@ async fn real_ssh_mcp_seven_tools_approval_truncation_redaction_e2e() {
         let conn = web.state.ctx.db.lock().unwrap();
         KnownHostsManager::insert(
             &conn,
-            "127.0.0.1",
+            &KnownHostsManager::endpoint("127.0.0.1", ssh.port),
             &ssh.host_key_type,
             &ssh.host_key_fingerprint,
             &ssh.host_key_blob,
@@ -1246,7 +1311,7 @@ async fn real_chrome_browser_reload_ssh_and_ai_terminal_e2e() {
         let conn = web.state.ctx.db.lock().unwrap();
         KnownHostsManager::insert(
             &conn,
-            "127.0.0.1",
+            &KnownHostsManager::endpoint("127.0.0.1", ssh.port),
             &ssh.host_key_type,
             &ssh.host_key_fingerprint,
             &ssh.host_key_blob,
@@ -1371,7 +1436,7 @@ async fn real_ssh_docker_rejects_missing_status_and_failed_partial_output() {
     let web = start_web_server(PathBuf::from("nonexistent")).await;
     {
         let conn = web.state.ctx.db.lock().unwrap();
-        KnownHostsManager::insert(&conn, "127.0.0.1", &ssh.host_key_type,
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type,
             &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
     }
     let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;

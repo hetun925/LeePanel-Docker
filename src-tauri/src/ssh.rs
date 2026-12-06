@@ -218,6 +218,7 @@ pub struct HostKeyVerifier {
     pub session_id: String,
     /// session_id -> oneshot sender awaiting the user's trust decision (frontend callback).
     pub pending: HostKeyPending,
+    pub pinned_fingerprints: Option<Vec<String>>,
 }
 
 impl HostKeyVerifier {
@@ -228,8 +229,11 @@ impl HostKeyVerifier {
     /// - First contact (TOFU)                    → emit `host-key-confirm`, await user decision
     pub async fn check(&self, key: &russh_keys::key::PublicKey) -> Result<bool, russh::Error> {
         let fingerprint = key.fingerprint(); // SHA256 base64 (no "SHA256:" prefix)
+        if self.pinned_fingerprints.as_ref().is_some_and(|pins| !pins.contains(&fingerprint)) {
+            return Ok(false);
+        }
         let key_type = key.name().to_string();
-        let host = self.host.clone();
+        let host = KnownHostsManager::endpoint(&self.host, self.port);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -265,6 +269,11 @@ impl HostKeyVerifier {
                 Ok(false)
             }
             None => {
+                // Automated operations never create new trust through a prompt.
+                // Administrators must confirm this exact endpoint beforehand.
+                if self.session_id.starts_with("ops-") {
+                    return Ok(false);
+                }
                 // 🆕 First contact (TOFU) — ask the user to confirm the fingerprint
                 let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
                 self.pending.lock().unwrap().insert(self.session_id.clone(), tx);
@@ -286,8 +295,13 @@ impl HostKeyVerifier {
                             key.public_key_base64()
                         };
                         let guard = conn.lock().unwrap();
-                        let _ = KnownHostsManager::insert(&guard, &host, &key_type, &fingerprint, &key_blob, now);
-                        Ok(true)
+                        // Concurrent confirmations must never replace an already
+                        // trusted key, and failed persistence cannot grant trust.
+                        if KnownHostsManager::insert_if_absent(&guard, &host, &key_type, &fingerprint, &key_blob, now).is_err() {
+                            return Ok(false);
+                        }
+                        Ok(KnownHostsManager::find(&guard, &host, &key_type)
+                            .is_some_and(|stored| stored.fingerprint == fingerprint))
                     }
                     _ => {
                         // User rejected / dialog closed / channel dropped
@@ -468,6 +482,16 @@ impl SshManager {
 
     // Network operations — no lock required
     pub async fn do_connect(
+        session_id: String, host: String, port: u16, username: String,
+        password: Option<String>, key_path: Option<String>, passphrase: Option<String>,
+        auth_mode: String, sudo_password: Option<String>, app_handle: AppHandle,
+        cols: u32, rows: u32,
+    ) -> Result<SshSession, String> {
+        Self::do_connect_with_pins(session_id, host, port, username, password, key_path,
+            passphrase, auth_mode, sudo_password, app_handle, cols, rows, None).await
+    }
+
+    pub async fn do_connect_with_pins(
         session_id: String,
         host: String,
         port: u16,
@@ -480,6 +504,7 @@ impl SshManager {
         app_handle: AppHandle,
         cols: u32,
         rows: u32,
+        pinned_fingerprints: Option<Vec<String>>,
     ) -> Result<SshSession, String> {
         // ponytail: normalize empty passphrase to None — russh-keys treats Some("") as
         // "try to decrypt", which misparses unencrypted PKCS#8 keys (DER tag error at byte 2)
@@ -493,6 +518,7 @@ impl SshManager {
                 port,
                 session_id: session_id.clone(),
                 pending,
+                pinned_fingerprints,
             }),
         };
         let forwarded_reg = handler.forwarded_reg.clone();

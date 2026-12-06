@@ -165,7 +165,7 @@ pub fn known_hosts_delete(db: crate::runtime::State<'_, DbPool>, host: String, k
 /// cloud console / administrator). The fingerprint may include a "SHA256:" prefix.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn known_hosts_add(db: crate::runtime::State<'_, DbPool>, host: String, key_type: String, fingerprint: String) -> Result<(), String> {
-    let host = host.trim();
+    let host = normalize_trusted_endpoint(host.trim())?;
     let key_type = key_type.trim();
     if host.is_empty() { return Err("Host is required".to_string()); }
     if key_type.is_empty() { return Err("Key type is required".to_string()); }
@@ -177,7 +177,22 @@ pub fn known_hosts_add(db: crate::runtime::State<'_, DbPool>, host: String, key_
         .unwrap_or_default()
         .as_secs() as i64;
     let conn = db.lock().unwrap();
-    crate::db::KnownHostsManager::insert(&conn, host, key_type, fp, "", now)
+    crate::db::KnownHostsManager::insert(&conn, &host, key_type, fp, "", now)
+}
+
+fn normalize_trusted_endpoint(value: &str) -> Result<String, String> {
+    if value.is_empty() || value.len() > 512 || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Invalid SSH host".into());
+    }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let (host, port) = rest.split_once("]:").ok_or("Expected [host]:port")?;
+        (host, port.parse::<u16>().map_err(|_| "Invalid SSH port")?)
+    } else if value.matches(':').count() == 1 {
+        let (host, port) = value.split_once(':').unwrap();
+        (host, port.parse::<u16>().map_err(|_| "Invalid SSH port")?)
+    } else { (value, 22) };
+    if host.is_empty() || port == 0 || host.contains(['[', ']']) { return Err("Invalid SSH endpoint".into()); }
+    Ok(crate::db::KnownHostsManager::endpoint(host, port))
 }
 
 /// Import trusted host keys from the system OpenSSH known_hosts file (~/.ssh/known_hosts).
@@ -240,16 +255,10 @@ fn parse_known_hosts_line(line: &str) -> Vec<(String, String, String, String)> {
     let blob = key.public_key_base64();
     // 一行可能有多个别名 host（逗号分隔）
     for alias in host_part.split(',') {
-        // 提取 host：`[host]:port` → host；`host:port` → host；裸 IPv6 保持原样
-        let host = if let Some(rest) = alias.strip_prefix('[') {
-            rest.split(']').next().unwrap_or("")
-        } else if alias.contains(':') && alias.matches(':').count() == 1 && !alias.starts_with('[') {
-            alias.split(':').next().unwrap_or(alias)
-        } else {
-            alias
-        };
-        if !host.is_empty() {
-            out.push((host.to_string(), key_type_part.to_string(), fingerprint.clone(), blob.clone()));
+        // OpenSSH host-only lines explicitly mean port 22. Preserve explicit
+        // ports; importing a key must never silently trust another endpoint.
+        if let Ok(endpoint) = normalize_trusted_endpoint(alias) {
+            out.push((endpoint, key_type_part.to_string(), fingerprint.clone(), blob.clone()));
         }
     }
     out
@@ -266,7 +275,7 @@ mod tests {
         let line = format!("example.com ssh-ed25519 {}", blob);
         let entries = parse_known_hosts_line(&line);
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].0, "example.com");
+        assert_eq!(entries[0].0, "[example.com]:22");
         assert_eq!(entries[0].1, "ssh-ed25519");
         assert_eq!(entries[0].2.len(), 43); // SHA256 base64 无填充
     }
@@ -277,7 +286,7 @@ mod tests {
         let line = format!("[example.com]:2222 ssh-ed25519 {}", blob);
         let entries = parse_known_hosts_line(&line);
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].0, "example.com");
+        assert_eq!(entries[0].0, "[example.com]:2222");
     }
 
     #[test]
@@ -286,8 +295,8 @@ mod tests {
         let line = format!("host1,host2,host3 ssh-ed25519 {}", blob);
         let entries = parse_known_hosts_line(&line);
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].0, "host1");
-        assert_eq!(entries[2].0, "host3");
+        assert_eq!(entries[0].0, "[host1]:22");
+        assert_eq!(entries[2].0, "[host3]:22");
     }
 
     #[test]

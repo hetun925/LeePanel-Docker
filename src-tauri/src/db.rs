@@ -1039,6 +1039,12 @@ pub struct KnownHost {
 pub struct KnownHostsManager;
 
 impl KnownHostsManager {
+    /// Port-scoped trust never falls back to historical host-only records.
+    /// Preserve those records for review; first use of an endpoint needs trust.
+    pub fn endpoint(host: &str, port: u16) -> String {
+        format!("[{}]:{}", host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase(), port)
+    }
+
     /// Look up a trusted key for (host, key_type). RSA host keys can be
     /// negotiated under `ssh-rsa`, `rsa-sha2-256` or `rsa-sha2-512`; they share
     /// the same public key and fingerprint, so try the compatible aliases when

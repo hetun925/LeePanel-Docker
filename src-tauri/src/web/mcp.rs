@@ -191,7 +191,7 @@ struct RpcRequest {
 
 /// Decode objects before conversion to `Value`, which otherwise silently keeps
 /// the last duplicate key. The rule applies recursively to operation arguments.
-pub(crate) struct UniqueJson(Value);
+pub(crate) struct UniqueJson(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for UniqueJson {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -706,7 +706,7 @@ fn redact_mcp_tokens(line: &str) -> String {
     out
 }
 
-fn redact_text(value: &str) -> String {
+pub(crate) fn redact_text(value: &str) -> String {
     let without_pem = redact_pem_blocks(value);
     without_pem
         .lines()
@@ -1130,6 +1130,79 @@ fn server_by_id(ctx: &WebContext, server_id: &str) -> Result<Connection, String>
         .into_iter()
         .find(|connection| connection.id == server_id)
         .ok_or_else(|| "server not found".to_string())
+}
+
+pub(crate) fn ops_connection(ctx: &WebContext, server_id: &str) -> Result<Connection, String> {
+    server_by_id(ctx, server_id)
+}
+
+/// Called while the operation transaction owns the database lock. No cached
+/// token/grant can revive a revoked token or extend an expired one.
+pub(crate) fn ops_token_active_conn(conn: &crate::db::SqliteConn, token_id: &str) -> Result<(), String> {
+    let raw: Option<String> = conn.query_row("SELECT value FROM settings WHERE key=?1", [TOKENS_KEY], |r| r.get(0))
+        .optional().map_err(|e| e.to_string())?;
+    let tokens: Vec<McpToken> = serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(|e| e.to_string())?;
+    if tokens.iter().any(|t| t.id == token_id && token_is_active(t, now_secs())) { Ok(()) }
+    else { Err("MCP token is revoked or expired".into()) }
+}
+
+pub(crate) fn ops_identity_conn(conn: &crate::db::SqliteConn, server_id: &str) -> Result<Value, String> {
+    let connection = ConfigManager::list(conn).into_iter().find(|c| c.id == server_id).ok_or("server not found")?;
+    let endpoint = crate::db::KnownHostsManager::endpoint(&connection.host, connection.port);
+    let mut stmt = conn.prepare("SELECT key_type,fingerprint FROM known_hosts WHERE host=?1 ORDER BY key_type")
+        .map_err(|e| e.to_string())?;
+    let keys: Vec<Value> = stmt.query_map([endpoint], |r| Ok(json!({"keyType": r.get::<_,String>(0)?, "fingerprint":r.get::<_,String>(1)?})))
+        .map_err(|e| e.to_string())?.collect::<Result<_,_>>().map_err(|e| e.to_string())?;
+    if keys.is_empty() { return Err("Trust this server's exact host and SSH port from a Web terminal before enabling operations".into()); }
+    Ok(json!({"serverId": connection.id, "host": connection.host, "port": connection.port,
+        "username": connection.username, "authType": connection.auth_type, "authMode":connection.auth_mode,
+        "keyRef":connection.key_path, "hostKeys":keys}))
+}
+
+pub(crate) fn ops_identity(ctx: &WebContext, server_id: &str) -> Result<Value, String> {
+    let conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+    ops_identity_conn(&conn, server_id)
+}
+
+pub(crate) async fn ops_remote_exec(ctx: &WebContext, server_id: &str, command: &str, timeout: u64) -> Result<(String,String,i32),String> {
+    let identity = ops_identity(ctx, server_id)?;
+    ops_remote_exec_bound(ctx, server_id, command, timeout, &identity).await
+}
+
+/// Internal adapter-only transport. Never registered as an MCP/Web command.
+/// Uses the configured login account unchanged; sudo is exclusively the
+/// adapter's explicit `sudo -n`, never the legacy password wrapper.
+pub(crate) async fn ops_remote_exec_bound(ctx: &WebContext, server_id: &str, command: &str, timeout: u64, expected_identity: &Value) -> Result<(String,String,i32),String> {
+    super::ops::recheck_dispatch(ctx)?;
+    let connection = {
+        // Read the identity and connection under the same lock so a concurrent
+        // edit cannot redirect the credentials between these two reads.
+        let conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+        if ops_identity_conn(&conn, server_id)? != *expected_identity {
+            return Err("server identity changed; create a new plan".into());
+        }
+        ConfigManager::list(&conn).into_iter().find(|c| c.id == server_id)
+            .ok_or("server not found")?
+    };
+    let password = credentials::store_get(server_id, CredKind::Password)?;
+    let passphrase = credentials::store_get(server_id, CredKind::Passphrase)?;
+    let key_path = resolve_key_path(ctx, &connection)?;
+    let session_id = format!("ops-{}", uuid::Uuid::new_v4());
+    let pins = expected_identity["hostKeys"].as_array().ok_or("Missing pinned host keys")?.iter()
+        .filter_map(|k| k["fingerprint"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    if pins.is_empty() { return Err("Missing pinned host keys".into()); }
+    let connect = ssh::SshManager::do_connect_with_pins(session_id.clone(), connection.host.clone(), connection.port,
+        connection.username.clone(), password, key_path, passphrase, "direct_root".into(), None, ctx.app.clone(), 120, 40, Some(pins));
+    let result = async {
+        let session = tokio::time::timeout(Duration::from_secs(20), connect).await
+            .map_err(|_| "SSH connection timed out".to_string())??;
+        ctx.ssh_mgr.lock().await.insert_session(session_id.clone(), session.clone(), ctx.app.clone());
+        if ops_identity(ctx, server_id)? != *expected_identity { return Err("server identity changed during SSH setup".into()); }
+        super::ops::recheck_dispatch(ctx)?;
+        ssh::session_exec_with_output(&session, command, timeout.clamp(1, 1800)).await
+    }.await;
+    disconnect_server(ctx, &session_id).await;
+    result
 }
 
 fn resolve_key_path(ctx: &WebContext, connection: &Connection) -> Result<Option<String>, String> {
@@ -2286,6 +2359,10 @@ async fn call_tool(ctx: &WebContext, token: &McpToken, params: &Value) -> Result
         "docker_logs" => tool_docker_logs(ctx, token, &args).await,
         "docker_restart" => tool_docker_restart(ctx, token, &args).await,
         "system_logs" => tool_system_logs(ctx, token, &args).await,
+        "ops_capabilities" | "ops_plan" | "ops_plan_status" | "ops_cancel_plan" => {
+            let result = super::ops::mcp_call(ctx, &token.id, &token.name, name, args).await?;
+            Ok(json_content(result, false))
+        }
         other => Err(format!("unknown tool: {}", other)),
     }
 }
@@ -2298,7 +2375,7 @@ async fn tools_list(ctx: &WebContext, token: &McpToken) -> Result<Value, String>
         .filter(|auth| auth.token_id == token.id && authorization_active(*auth, now))
         .flat_map(|auth| auth.tools.iter().cloned())
         .collect();
-    let tools: Vec<Value> = tool_definitions()
+    let mut tools: Vec<Value> = tool_definitions()
         .into_iter()
         .filter(|tool| {
             tool.get("name")
@@ -2307,6 +2384,7 @@ async fn tools_list(ctx: &WebContext, token: &McpToken) -> Result<Value, String>
                 .unwrap_or(false)
         })
         .collect();
+    tools.extend(super::ops::mcp_tools(ctx, &token.id)?);
     Ok(json!({ "tools": tools }))
 }
 
@@ -2463,7 +2541,6 @@ pub fn revoke_token(ctx: &WebContext, id: &str) -> Result<Value, String> {
         .find(|token| token.id == id)
         .ok_or("token not found")?;
     token.revoked_at = Some(now);
-    save_tokens(ctx, &tokens)?;
     let mut approvals = load_approvals(ctx)?;
     for approval in approvals
         .iter_mut()
@@ -2472,7 +2549,14 @@ pub fn revoke_token(ctx: &WebContext, id: &str) -> Result<Value, String> {
         approval.status = "denied".to_string();
         approval.decided_at = Some(now);
     }
-    save_approvals(ctx, &approvals)?;
+    // Token revocation and all unexecuted operation authorizations are one
+    // transaction; no concurrent approver can observe only half the change.
+    let mut conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", rusqlite::params![TOKENS_KEY,serde_json::to_string(&tokens).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", rusqlite::params![APPROVALS_KEY,serde_json::to_string(&approvals).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+    super::ops::invalidate_token(&tx, id)?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(json!({ "ok": true }))
 }
 

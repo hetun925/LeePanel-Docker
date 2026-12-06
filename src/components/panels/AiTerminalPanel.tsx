@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { invoke } from '../../sudoPrompt'
+import OpsManagementPanel from './OpsManagementPanel'
 import {
   AI_PANEL_TEXT,
   AI_TOOL_DEFINITIONS,
@@ -66,6 +67,7 @@ export default function AiTerminalPanel() {
   const tx = (key: keyof typeof AI_PANEL_TEXT) => aiText(AI_PANEL_TEXT[key], language)
 
   const [snapshot, setSnapshot] = useState<AiTerminalSnapshot>(emptyAiTerminalSnapshot)
+  const [activePage, setActivePage] = useState<'mcp' | 'ops'>('mcp')
   const [servers, setServers] = useState<AiServerOption[]>([])
   const [authorizations, setAuthorizations] = useState<AiAuthorization[]>([])
   const [loading, setLoading] = useState(true)
@@ -377,6 +379,11 @@ export default function AiTerminalPanel() {
         </button>
       </div>
 
+      <nav className="ops-tabs" aria-label={language.startsWith('zh') ? 'AI 终端子页面' : 'AI terminal pages'}>
+        <button className={activePage === 'mcp' ? 'active' : ''} aria-pressed={activePage === 'mcp'} onClick={() => setActivePage('mcp')}>MCP / {language.startsWith('zh') ? '连接与授权' : 'Connections & access'}</button>
+        <button className={activePage === 'ops' ? 'active' : ''} aria-pressed={activePage === 'ops'} onClick={() => setActivePage('ops')}>{language.startsWith('zh') ? '审批式运维' : 'Approved operations'}</button>
+      </nav>
+      {activePage === 'ops' ? <OpsManagementPanel servers={servers} tokens={snapshot.tokens} language={language} desktopRuntime={desktopRuntime} /> : <>
       <div className="ai-terminal-phase" role="status">
         <span className="ai-terminal-phase-icon">🤖</span>
         <span>{tx('phaseNotice')}</span>
@@ -740,6 +747,7 @@ export default function AiTerminalPanel() {
           </section>
         </>
       )}
+      </>}
     </div>
   )
 }

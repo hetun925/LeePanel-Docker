@@ -1,0 +1,50 @@
+.ops-management { min-width: 0; }
+.ops-toolbar, .ops-form-row { display: flex; gap: 16px; align-items: end; flex-wrap: wrap; }
+.ops-toolbar { align-items: center; justify-content: space-between; margin-bottom: 20px; }
+.ops-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border-color); }
+.ops-tabs button { border: 0; border-bottom: 2px solid transparent; padding: 10px 14px; color: var(--text-muted); background: transparent; font: inherit; cursor: pointer; }
+.ops-tabs button:hover, .ops-tabs button.active { color: var(--text); background: var(--bg-subtle); }
+.ops-tabs button.active { border-bottom-color: var(--accent); }
+.ops-tabs button:focus-visible, .ops-management button:focus-visible, .ops-management summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.ops-count { margin-left: 6px; font-variant-numeric: tabular-nums; }
+.ops-message { padding: 12px 0; overflow-wrap: anywhere; }
+.ops-summary { display: flex; gap: 28px; flex-wrap: wrap; padding: 16px 0; margin: 0 0 16px; border-bottom: 1px solid var(--border-color); }
+.ops-summary > div { display: flex; gap: 12px; align-items: baseline; }
+.ops-summary dt { color: var(--text-muted); }
+.ops-summary dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ops-management h4 { margin: 24px 0 10px; font-size: 14px; color: var(--text); }
+.ops-tool-list { display: flex; flex-wrap: wrap; gap: 12px; }
+.ops-compact-list { padding-left: 20px; line-height: 1.9; }
+.ops-form-row { margin: 18px 0; }
+.ops-form-row .ai-terminal-field { flex: 1 1 230px; min-width: 0; }
+.ops-fieldset { border: 0; padding: 0; margin: 20px 0; min-width: 0; }
+.ops-fieldset legend { margin-bottom: 12px; color: var(--text); font-weight: 600; }
+.ops-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px 20px; }
+.ops-details-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 18px 24px; }
+.ops-details-grid dt { color: var(--text-muted); margin-bottom: 5px; font-size: 12px; }
+.ops-details-grid dd, .ops-disclosure dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ops-disclosure { border-top: 1px solid var(--border-color); padding: 12px 0; }
+.ops-disclosure summary { cursor: pointer; color: var(--text); line-height: 1.6; }
+.ops-disclosure pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; padding: 12px; background: var(--bg); border-radius: 6px; font-size: 12px; line-height: 1.6; }
+.ops-plan-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--border-color); }
+.ops-plan-row p { margin: 6px 0; color: var(--text-muted); }
+.ops-plan-row small { color: var(--text-muted); }
+.ops-plan-row > div { min-width: 0; overflow-wrap: anywhere; }
+.ops-plan-row button { flex-shrink: 0; }
+.ops-plan-detail { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--border-color); }
+.ops-plan-detail p, .ops-steps { max-width: 75ch; line-height: 1.65; overflow-wrap: anywhere; }
+.ops-steps { padding-left: 24px; }
+.ops-steps li { margin: 8px 0; }
+.ops-approval-actions { margin-top: 16px; padding: 16px 0; }
+.ops-approval-actions .ai-terminal-field { margin-bottom: 14px; max-width: 520px; }
+.ops-execution { border-top: 1px solid var(--border-color); margin-top: 20px; padding-top: 12px; }
+.ops-management button:disabled { cursor: not-allowed; opacity: 0.55; }
+.ops-management .table-wrapper { margin-top: 24px; }
+@media (max-width: 650px) {
+  .ops-toolbar { align-items: stretch; }
+  .ops-tabs { width: 100%; }
+  .ops-tabs button { flex: 1 1 auto; padding: 10px; }
+  .ops-form-row > button { width: 100%; }
+  .ops-plan-row { align-items: flex-start; }
+  .ops-approval-actions .ai-terminal-actions > button { width: 100%; white-space: normal; }
+}

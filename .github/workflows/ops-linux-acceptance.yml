@@ -1,0 +1,84 @@
+name: Isolated Linux operations acceptance
+
+on:
+  push:
+    branches: [feature/ai-management-mode]
+    paths:
+      - 'src-tauri/**'
+      - 'tools/ops*'
+      - '.github/workflows/ops-linux-acceptance.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ops-linux-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Build the actual Web server
+        working-directory: src-tauri
+        run: cargo build --locked --bin leepanel-server --no-default-features --features web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ops-acceptance-server
+          path: src-tauri/target/debug/leepanel-server
+          retention-days: 2
+
+  disposable-vm:
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu
+            firewall: ufw
+            scenario: normal
+          - os: debian
+            firewall: firewalld
+            scenario: normal
+          - os: ubuntu
+            firewall: ufw
+            scenario: rollback
+          - os: ubuntu
+            firewall: ufw
+            scenario: rollback-failure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ops-acceptance-server
+          path: .ops-acceptance-bin
+      - name: Install VM tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils openssh-client
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+          chmod +x .ops-acceptance-bin/leepanel-server
+      - name: Public API acceptance on an isolated systemd VM
+        env:
+          OPS_VM_SERVER_BINARY: ${{ github.workspace }}/.ops-acceptance-bin/leepanel-server
+          OPS_VM_RESULT_DIR: ${{ runner.temp }}/ops-acceptance-result
+        run: bash tools/ops-vm-smoke.sh '${{ matrix.os }}' '${{ matrix.firewall }}' '${{ matrix.scenario }}'
+      - name: Retain non-secret acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-linux-${{ matrix.os }}-${{ matrix.firewall }}-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/ops-acceptance-result/
+          if-no-files-found: ignore
+          retention-days: 14
