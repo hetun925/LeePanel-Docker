@@ -494,9 +494,9 @@ if systemctl is-active --quiet nftables; then echo 'Independent nftables manager
 for save in iptables-save ip6tables-save; do
   command -v "$save" >/dev/null
   "$save" | awk '
-    /^\*/ && $0!="*filter" {bad=1}
-    /^:/ && $1 !~ /^:(INPUT|FORWARD|OUTPUT|ufw-)/ {bad=1}
-    /^-A / && $2 !~ /^ufw-/ && $0 !~ /-j ufw-/ {bad=1}
+    /^\*/ && $0!="*filter" && $0!="*nat" {print "Unmanaged iptables table: " $0 > "/dev/stderr"; bad=1}
+    /^:/ && $1 !~ /^:(INPUT|FORWARD|OUTPUT|PREROUTING|POSTROUTING|ufw-)/ {print "Unmanaged iptables chain: " $0 > "/dev/stderr"; bad=1}
+    /^-A / && $2 !~ /^ufw-/ && $0 !~ /-j ufw-/ {print "Unmanaged iptables rule: " $0 > "/dev/stderr"; bad=1}
     END {exit bad}' || { echo 'Unmanaged iptables rules prevent a reliable UFW restore' >&2; exit 65; }
 done
 "#
