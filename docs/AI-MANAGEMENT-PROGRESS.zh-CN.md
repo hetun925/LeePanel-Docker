@@ -36,16 +36,18 @@
 | `npm test` | 7 个文件，64 项通过 |
 | `npm run build` | 通过；已有 bundle 大小与混合动态导入警告 |
 | `npm run build:web` | 通过；同类已有警告 |
-| `cargo check --locked --no-default-features --features web` | Windows GNU 通过；便携 MinGW 与工作区 TMPDIR 修复本机工具链后完整运行，5 个 warning |
-| `cargo test --locked --no-default-features --features web` | Windows 完整重跑已编译测试代码，动态库链接遇到 GNU `export ordinal too large: 78761`，尚未执行测试；Linux CI 待运行，不以 `--lib` 替代 |
-| Gitleaks 8.30.1 历史 | 387 个基础提交 / 约 5.50 MB，通过；忽略已有逐指纹审查项 |
-| Gitleaks Rust 工作区目录 | 最终约 1.30 MB，通过；3 个原有 PEM 类型判断/非密钥夹具使用精确路径+行号排除并记录在 `.gitleaksignore` |
-| `git diff --check` | 当前通过；提交前再检查最终差异 |
-| Linux 源码 CI | 已新增只读权限工作流，执行全部前后端命令、Unix Shell 回归和 Gitleaks；本次结果待填 |
+| `cargo check --locked --no-default-features --features web` | Windows GNU、Linux CI 均通过；本机使用便携 MinGW 与工作区 TMPDIR，5 个既有 warning |
+| `cargo test --locked --no-default-features --features web` | 最终源码 Linux 151 passed / 0 failed，Windows 147 passed / 0 failed；两端 main/server/doc targets 均通过。Linux 多出的 4 项为 Unix Shell 回归。Windows GNU 默认链接遇到 `export ordinal too large`，仅本进程增加 `RUSTFLAGS=-C link-arg=-Wl,--exclude-all-symbols` 后解决；没有修改项目或全局配置，也没有用 `--lib` 替代 |
+| Gitleaks 8.30.1 历史 | 源码提交 `3ebd6bc` 的 389 个提交 / 约 5.66 MB，通过；忽略已有逐指纹审查项 |
+| Gitleaks Rust 工作区目录 | 最终约 1.31 MB，通过；3 个原有 PEM 类型判断/非密钥夹具使用精确路径+行号排除并记录在 `.gitleaksignore` |
+| `git diff --check` | 最终源码与 main 基础的完整差异通过 |
+| Linux 源码 CI | 最终源码 `3ebd6bc` 的[完整运行 47594867629](https://github.com/hetun925/LeePanel-Docker/actions/runs/47594867629)全部通过：类型检查、前端 64 项、两种构建、Cargo check、完整 Cargo test 151 项、历史 Gitleaks、diff 检查。首轮 869d83e 的[运行 47593947225](https://github.com/hetun925/LeePanel-Docker/actions/runs/47593947225)亦通过 |
 | Docker 镜像 / Compose Smoke | 未执行，按要求留到后续发布阶段 |
 | 真实 Ubuntu/Debian / fnOS / 外部 AI 客户端 | 全部未验证 |
 
 新增 CI 仅测试源码，不构建镜像、不使用 GHCR 写权限、不升级容器。现有发布工作流已核对：新功能分支不会触发旧 AI 预览镜像发布；Docker 生产发布须 main 手动 dispatch；桌面 Release 工作流须手动触发。本次不触发这些发布任务。
+
+MCP 审批收紧的真实 loopback HTTP/SSH 在途回归、SFTP 二进制分块重试与会话隔离、Docker 非零/缺失退出状态、6 项磁盘数据库迁移/重启/失败回滚/备份恢复夹具，以及 4 项 Unix Shell 回归均包含在 Linux 151 项中。这里的真实协议及文件夹具不代表 Ubuntu/Debian 运维操作、fnOS 或生产凭据恢复已验证。本地完整日志保存在工作区外的 `D:\chatgpt\leepanel-cargo-test-local-verified.log`，Linux 日志可从上述 Actions 链接查看。
 
 ## 对最终交付 20 项要求的逐项答复
 
@@ -66,9 +68,9 @@
 | 13. 文件清单 | 下文列出 |
 | 14. 数据库 | 修复旧 schema10 原子性与幂等，不新增表或改加密机制 |
 | 15. 完整测试 | 上表；未运行的项目不计通过 |
-| 16. Gitleaks | 上表；最终提交后历史扫描另记录 |
+| 16. Gitleaks | 上表；最终源码提交历史和源码目录均通过 |
 | 17. 未完成/未验证 | 阶段 B–E 全部；Linux/fnOS/三种客户端/生产升级均未验证 |
-| 18. 分支与提交 | [feature/ai-management-mode](https://github.com/hetun925/LeePanel-Docker/tree/feature/ai-management-mode)；先提交源码验证检查点，完整 CI 结果随后记录，不代表可发布 |
+| 18. 分支与提交 | [feature/ai-management-mode](https://github.com/hetun925/LeePanel-Docker/tree/feature/ai-management-mode)；最终源码提交 [`3ebd6bcb4fd2c2d66405eb9c80a2f5546a45a9a4`](https://github.com/hetun925/LeePanel-Docker/commit/3ebd6bcb4fd2c2d66405eb9c80a2f5546a45a9a4)，之后仅补充验收文档；不代表可发布 |
 | 19. 合并条件 | **未达到**整项任务合并验收条件，须用户审查且完成剩余安全与实机验证 |
 | 20. NAS 后续 | 当前不更新。待独立发布授权后，先冷备份与隔离恢复验收，再按固定版本/digest 更新，并验证密钥解密、只读根、非 root、登录、MCP 多服务器权限和恢复；不能在生产机测试防火墙或安装 Docker |
 
