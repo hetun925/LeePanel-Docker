@@ -113,11 +113,14 @@ http://NAS_IP:18090
 name: leepanel
 services:
   leepanel:
-    image: ${LEEPANEL_IMAGE:-ghcr.io/hetun925/leepanel-docker:latest}
+    image: ${LEEPANEL_IMAGE:-ghcr.io/hetun925/leepanel-docker:v1.0.30}
     container_name: leepanel
     restart: unless-stopped
+    pull_policy: missing
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
     ports:
-      - "${LEEPANEL_HOST_PORT:-18090}:8080"
+      - "${LEEPANEL_BIND_ADDRESS:-0.0.0.0}:${LEEPANEL_HOST_PORT:-18090}:8080"
     environment:
       LEEPANEL_PORT: "8080"
       LEEPANEL_DATA_DIR: /data
@@ -136,6 +139,7 @@ services:
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - leepanel-data:/data
+    user: "10001:10001"
     read_only: true
     tmpfs:
       - /tmp:size=1g,mode=1777,noexec,nosuid,nodev
@@ -144,6 +148,9 @@ services:
     cap_drop:
       - ALL
     init: true
+    pids_limit: 512
+    ulimits:
+      core: 0
     healthcheck:
       test: ["CMD", "/app/leepanel-server", "healthcheck"]
       interval: 30s
@@ -155,6 +162,9 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+        compress: "true"
+        mode: non-blocking
+        max-buffer-size: "4m"
 volumes:
   leepanel-data:
     name: leepanel-data

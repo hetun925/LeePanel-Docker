@@ -4,15 +4,22 @@ name: leepanel
 
 services:
   leepanel:
-    # Pin a version tag for reproducible deployments, e.g.
-    # ghcr.io/hetun925/leepanel-docker:v1.0.30
-    image: ${LEEPANEL_IMAGE:-ghcr.io/hetun925/leepanel-docker:latest}
+    # Version tags are immutable release markers. Use a digest for an even
+    # stricter pin; set LEEPANEL_IMAGE in .env when upgrading.
+    image: ${LEEPANEL_IMAGE:-ghcr.io/hetun925/leepanel-docker:v1.0.30}
     container_name: leepanel
     restart: unless-stopped
+    # Do not silently replace an already cached release tag. Upgrade explicitly
+    # with `docker compose pull` followed by `docker compose up -d`.
+    pull_policy: missing
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
 
-    # NAS host port -> container HTTP port. Change LEEPANEL_HOST_PORT in .env.
+    # Bind to 0.0.0.0 for normal NAS LAN access. Set
+    # LEEPANEL_BIND_ADDRESS=127.0.0.1 when a host reverse proxy is the only
+    # client, or to a specific LAN address when the NAS has multiple networks.
     ports:
-      - "${LEEPANEL_HOST_PORT:-18090}:8080"
+      - "${LEEPANEL_BIND_ADDRESS:-0.0.0.0}:${LEEPANEL_HOST_PORT:-18090}:8080"
 
     environment:
       LEEPANEL_PORT: "8080"
@@ -41,6 +48,9 @@ services:
     volumes:
       - leepanel-data:/data
 
+    # Match the image's UID/GID explicitly as defense in depth.
+    user: "10001:10001"
+
     # Only /data is persistent. The image and the rest of the root filesystem
     # stay read-only; /tmp is a RAM-backed scratch area for materialized SSH
     # keys and the one-shot SQLite migration backup.
@@ -61,6 +71,10 @@ services:
     cap_drop:
       - ALL
     init: true
+    # Bound fork-heavy failures and prevent crash dumps from persisting secrets.
+    pids_limit: 512
+    ulimits:
+      core: 0
 
     healthcheck:
       test: ["CMD", "/app/leepanel-server", "healthcheck"]
@@ -74,6 +88,9 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+        compress: "true"
+        mode: non-blocking
+        max-buffer-size: "4m"
 
 volumes:
   leepanel-data:
