@@ -553,6 +553,7 @@ impl WebSessionRegistry {
         owner_token_hash: &str,
         mut config: Value,
     ) -> Result<String, String> {
+        let requested_target=config.clone();
         keys::resolve_config_key_path(ctx, &mut config)?;
 
         let session_id = uuid::Uuid::new_v4().to_string();
@@ -585,14 +586,6 @@ impl WebSessionRegistry {
             .as_str()
             .map(|s| s.to_string())
             .filter(|p| !p.is_empty());
-        if let Some(cid) = config_id.as_deref() {
-            if password.is_none() {
-                password = crate::credentials::store_get(cid, crate::credentials::CredKind::Password)?;
-            }
-            if passphrase.is_none() {
-                passphrase = crate::credentials::store_get(cid, crate::credentials::CredKind::Passphrase)?;
-            }
-        }
         let cols = config["cols"].as_u64().unwrap_or(80) as u32;
         let rows = config["rows"].as_u64().unwrap_or(24) as u32;
         let auth_mode = config["authMode"]
@@ -600,15 +593,21 @@ impl WebSessionRegistry {
             .unwrap_or("direct_root")
             .to_string();
         let mut sudo_password: Option<String> = None;
-        if auth_mode == "sudo" {
-            if let Some(cid) = config_id.as_deref() {
-                if config["sudoPasswordMode"].as_str().unwrap_or("ask") == "keyring" {
-                    sudo_password = crate::credentials::store_get(
-                        cid,
-                        crate::credentials::CredKind::SudoPassword,
-                    )?;
-                }
+        if let Some(cid)=config_id.as_deref() {
+            let _snapshot=crate::credentials::config_snapshot_lock()?;
+            {let conn=ctx.db.lock().map_err(|_|"database lock poisoned")?;
+                crate::credentials::require_config_consistent(&conn,cid)?;}
+            let stored_password=if password.is_none(){crate::credentials::store_get(cid,crate::credentials::CredKind::Password)?}else{None};
+            let stored_passphrase=if passphrase.is_none(){crate::credentials::store_get(cid,crate::credentials::CredKind::Passphrase)?}else{None};
+            if auth_mode=="sudo" && config["sudoPasswordMode"].as_str().unwrap_or("ask")=="keyring" {
+                sudo_password=crate::credentials::store_get(cid,crate::credentials::CredKind::SudoPassword)?;
             }
+            if stored_password.is_some() || stored_passphrase.is_some() || sudo_password.is_some() {
+                let conn=ctx.db.lock().map_err(|_|"database lock poisoned")?;
+                crate::commands::ssh::require_saved_target(&conn,cid,&requested_target)?;
+            }
+            if password.is_none(){password=stored_password;}
+            if passphrase.is_none(){passphrase=stored_passphrase;}
         }
 
         let meta = SessionMeta {
@@ -981,10 +980,10 @@ mod tests {
         let resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_input".to_string(),
-                args: json!({ "sessionId": "sid-a", "data": "id\n" }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_input",
+                "args": { "sessionId": "sid-a", "data": "id\n" },
+            })))),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -996,10 +995,10 @@ mod tests {
         let tun_resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "tunnel_close".to_string(),
-                args: json!({ "tunnelId": "tun-a" }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "tunnel_close",
+                "args": { "tunnelId": "tun-a" },
+            })))),
         )
         .await;
         assert_eq!(tun_resp.status(), StatusCode::FORBIDDEN);
@@ -1086,10 +1085,10 @@ mod tests {
         let hk_resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_confirm_host_key".to_string(),
-                args: json!({ "sessionId": "sid-handshake", "trusted": true }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_confirm_host_key",
+                "args": { "sessionId": "sid-handshake", "trusted": true },
+            })))),
         )
         .await;
         assert_eq!(hk_resp.status(), StatusCode::FORBIDDEN);
@@ -1098,10 +1097,10 @@ mod tests {
         let tfa_resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_b, &csrf_b),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_submit_tfa_code".to_string(),
-                args: json!({ "sessionId": "sid-handshake", "code": "123456" }),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_submit_tfa_code",
+                "args": { "sessionId": "sid-handshake", "code": "123456" },
+            })))),
         )
         .await;
         assert_eq!(tfa_resp.status(), StatusCode::FORBIDDEN);
@@ -1116,10 +1115,10 @@ mod tests {
         let anon = api::invoke(
             State(state.clone()),
             HeaderMap::new(),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_sessions_list".to_string(),
-                args: json!({}),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_sessions_list",
+                "args": {},
+            })))),
         )
         .await;
         assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
@@ -1127,10 +1126,10 @@ mod tests {
         let resp = api::invoke(
             State(state.clone()),
             auth_headers(&tok_a, &csrf_a),
-            Ok(Json(api::InvokeRequest {
-                command: "ssh_sessions_list".to_string(),
-                args: json!({}),
-            })),
+            Ok(Json(crate::web::mcp::UniqueJson(json!({
+                "command": "ssh_sessions_list",
+                "args": {},
+            })))),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);

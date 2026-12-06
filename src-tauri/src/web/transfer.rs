@@ -71,9 +71,14 @@ pub async fn upload_chunk(
         return auth::json_error(StatusCode::PAYLOAD_TOO_LARGE, "chunk too large");
     }
 
-    let manager = state.ctx.ssh_mgr.lock().await;
-    match manager
-        .upload_chunk(&query.session_id, &query.remote_path, &body, query.offset)
+    let ssh_session = {
+        let manager = state.ctx.ssh_mgr.lock().await;
+        match manager.get_session(&query.session_id) {
+            Ok(session) => session,
+            Err(error) => return auth::json_error(StatusCode::BAD_REQUEST, error),
+        }
+    };
+    match crate::ssh::session_upload_chunk(&ssh_session, &query.remote_path, &body, query.offset)
         .await
     {
         Ok(()) => Json(json!({ "ok": true, "written": body.len() })).into_response(),

@@ -1,5 +1,31 @@
 # LeePanel-Docker 测试报告与验证状态
 
+> **2026-12-06 / v1.0.30 候选源码：** [当前 AI 运维验收记录](AI-MANAGEMENT-PROGRESS.zh-CN.md)维护阶段 B–E 及发布证据；[阶段 A 快照](AI-MANAGEMENT-STAGE-A-SNAPSHOT.zh-CN.md)保留早期独立验证结果。下面的新记录与历史报告按源码时点分开，不能用旧版本的通过状态替代本次验收。
+
+## v1.0.30 验证进行记录
+
+| 层级/检查 | 已取得的证据 | 仍需完成 |
+|---|---|---|
+| 前端类型、测试与构建 | 本轮类型检查、74 项测试、桌面/Web 构建通过 | 最终提交 CI 结果和真实浏览器布局/交互证据待补录 |
+| Rust Web 检查 | 本轮 cargo check 通过；中间源码完整 cargo test 168 passed | 后续新增回归后的最终完整 cargo test 待补录 |
+| ops 引擎专项 | `cargo test --locked --no-default-features --features web web::ops::tests`，15 passed / 0 failed；非 `--lib`，main/server targets 同时运行 | 专项仅用于开发定位，最终完整测试仍必需 |
+| 安全回归 | 不可变哈希、跨服务器、单次消费/跨连接并发、只读/越权、未知字段、MCP 自批拒绝、到期、撤销、紧急停用、准备期重检、授权编辑 CAS、身份保留、脱敏、结果不确定租约 | 最终 Linux 完整结果待补录 |
+| 数据库 | 独立 ops schema1 增量事务、幂等、失败回滚、旧 schema10/配置保留、重启不重跑、数据库备份恢复夹具通过 | v1.0.30 容器/Compose 持久化和完整冷备份发布验收待补录；生产 NAS 未验证 |
+| Linux 安装与服务 | 已准备真实 systemd VM 工作流及公共 API 测试工具 | Ubuntu24.04/Debian12 amd64 软件/Docker/版本检查、服务操作结果待运行后记录 |
+| 防火墙 | 严格 Schema、唯一管理器、SSH 端口和回滚模板自动化回归 | UFW/firewalld 真正变更、第二 SSH、定时回滚成功/失败证据待工作流结果 |
+| Gitleaks/diff | 阶段 A 历史及源码目录通过 | v1.0.30 最终历史、目录及 diff 检查待补录 |
+| GHCR/Compose | 发布工作流已有双架构 Image Smoke 和 Compose Smoke | 本版本未运行；需固定提交、run、digest 证据 |
+| fnOS | 模拟标记、无 sudo、写入拒绝等源码保护 | 真实 fnOS 识别、Docker 查询和拒写未验证；不能以模拟代替 |
+| 官方 AI 客户端 | 结构化 MCP HTTP 工具实现与协议回归 | Antigravity、Claude Code、Codex 各自原生连接/发现/计划/Web 批准/结果/刷新均未验证 |
+
+Windows GNU 构建使用工作区便携 MinGW、TMP/TEMP 和仅进程内 `RUSTFLAGS=-C link-arg=-Wl,--exclude-all-symbols`；不改系统环境。ops 专项日志位于开发工作区外 `D:\chatgpt\leepanel-ops-engine-tests.log`。最终完整日志、Actions run 和提交由发布时补录。
+
+本轮源码实测、模拟协议、真实 Linux、容器、fnOS 与官方客户端是不同验证层级。生产 NAS/VPS 不作为写操作测试目标。版本 `1.0.30` 已写入候选元数据，当前记录不表示 GHCR 标签已经存在。
+
+## 历史验证记录（截至 2026-11-28）
+
+以下保留历史原文，版本号、当前结论、镜像及测试数量均只适用于当时日期和提交。
+
 > **重要**：本文件只记录**实际执行过**的测试。没有执行过的项目必须写“未验证”，
 > 不能用“工作流成功”“代码看起来没问题”“页面能打开”代替真实功能测试。
 >

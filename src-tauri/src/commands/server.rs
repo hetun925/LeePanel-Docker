@@ -35,6 +35,7 @@ pub async fn server_get_service_info(
     session_id: &str,
     service: &str,
 ) -> Result<ServiceInfo, String> {
+    crate::permissions::validate_service_name(service)?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -62,12 +63,12 @@ pub async fn server_service_action(
     let (_, stderr, code) = ssh::session_exec_with_output(&session, &cmd, 30).await?;
     // ponytail: invalidate service/software cache after start/stop/restart
     cache.invalidate(session_id, &["service_statuses", "software_list"]);
-    if code != 0 && !stderr.is_empty() {
+    if code != 0 {
         // 审计：服务操作失败
         if let Ok(conn) = db.lock() {
             audit::audit_log(&conn, &info.host, &info.username, "service_action", &cmd, "error", stderr.trim());
         }
-        Err(format!("{} failed: {}", service, stderr.trim()))
+        Err(format!("{} failed (exit {}): {}", service, code, stderr.trim()))
     } else {
         // 审计：服务操作成功
         if let Ok(conn) = db.lock() {

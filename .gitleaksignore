@@ -18,3 +18,14 @@ af49b2cd6a69dfa878a10a567f6c7f564dc18399:.github/workflows/docker-publish.yml:ge
 5b6d39a4f33c1a78c953fa396795c2aa3bbc6427:src-tauri/src/ssl_cert.rs:private-key:699
 5b6d39a4f33c1a78c953fa396795c2aa3bbc6427:src-tauri/src/ssl_cert.rs:private-key:1419
 c784901122079b92bd47013829aa96c0b7618bff:src-tauri/src/server.rs:private-key:9785
+
+# Source-directory scan of the same reviewed PEM delimiter/fixture text above.
+# No private key bytes occur here; exact rule/file/line exclusions only.
+src-tauri/src/ssl_cert.rs:private-key:699
+src-tauri/src/ssl_cert.rs:private-key:1419
+src-tauri/src/server.rs:private-key:9997
+
+# Source-directory scan of the reviewed RFC 6455 smoke-test handshake nonce.
+# It is a public protocol sample, not a credential.
+.github/workflows/image-smoke.yml:generic-api-key:97
+.github/workflows/docker-publish.yml:generic-api-key:343

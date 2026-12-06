@@ -14,6 +14,7 @@ use super::sessions::{extract_arg_str, extract_arg_string_list};
 use super::{auth, dispatch, AppState};
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InvokeRequest {
     pub command: String,
     #[serde(default)]
@@ -30,7 +31,7 @@ fn forbidden_session() -> Response {
 pub async fn invoke(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    payload: Result<Json<InvokeRequest>, JsonRejection>,
+    payload: Result<Json<super::mcp::UniqueJson>, JsonRejection>,
 ) -> Response {
     let session = match auth::require_session(&state.auth, &headers) {
         Ok(session) => session,
@@ -45,9 +46,13 @@ pub async fn invoke(
             "来源校验失败 / Origin not allowed",
         );
     }
-    let Json(request) = match payload {
-        Ok(payload) => payload,
-        Err(_) => {
+    let request: InvokeRequest = match payload.ok().and_then(|Json(value)| {
+        // UniqueJson rejects duplicate fields before serde_json::Value can
+        // silently discard them. Keep the error response independent of input.
+        serde_json::from_value(value.0).ok()
+    }) {
+        Some(request) => request,
+        None => {
             return auth::json_error(
                 StatusCode::BAD_REQUEST,
                 "请求格式错误：需要 {command, args} / Invalid invoke body",
@@ -62,6 +67,9 @@ pub async fn invoke(
     // Enforce login-scoped SSH session and tunnel ownership BEFORE executing
     // any command.
     let result: Result<Value, String> = match request.command.as_str() {
+        cmd if cmd.starts_with("ops_") => {
+            super::ops::admin_call(&state.ctx, &session.username, cmd, request.args.clone()).await
+        }
         "ssh_sessions_list" => {
             let list = state
                 .web_sessions

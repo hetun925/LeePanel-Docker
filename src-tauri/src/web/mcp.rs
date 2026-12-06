@@ -189,6 +189,62 @@ struct RpcRequest {
     params: Value,
 }
 
+/// Decode objects before conversion to `Value`, which otherwise silently keeps
+/// the last duplicate key. The rule applies recursively to operation arguments.
+pub(crate) struct UniqueJson(pub(crate) Value);
+
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct UniqueVisitor;
+        impl<'de> serde::de::Visitor<'de> for UniqueVisitor {
+            type Value = UniqueJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique object field names")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UniqueJson(Value::Null))
+            }
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(UniqueJson(Value::Bool(value)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(Value::from(value)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(Value::from(value)))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                serde_json::Number::from_f64(value)
+                    .map(|number| UniqueJson(Value::Number(number)))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(UniqueJson(Value::String(value.to_string())))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(UniqueJson(value)) = seq.next_element()? {
+                    values.push(value);
+                }
+                Ok(UniqueJson(Value::Array(values)))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut values = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if values.contains_key(&key) {
+                        // Do not echo attacker-controlled field names into logs.
+                        return Err(serde::de::Error::custom("duplicate JSON field"));
+                    }
+                    let UniqueJson(value) = map.next_value()?;
+                    values.insert(key, value);
+                }
+                Ok(UniqueJson(Value::Object(values)))
+            }
+        }
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
 pub fn init() {
     STARTED_AT.get_or_init(now_secs);
 }
@@ -650,7 +706,7 @@ fn redact_mcp_tokens(line: &str) -> String {
     out
 }
 
-fn redact_text(value: &str) -> String {
+pub(crate) fn redact_text(value: &str) -> String {
     let without_pem = redact_pem_blocks(value);
     without_pem
         .lines()
@@ -750,7 +806,11 @@ fn normalize_outcome(
 ) -> NormalizedOutcome {
     let clean_stdout = redact_text(raw_stdout);
     let clean_stderr = redact_text(raw_stderr);
-    let clean_error = raw_error.map(redact_text);
+    let clean_error = raw_error.map(redact_text).or_else(|| {
+        raw_exit_code.filter(|code| *code < 0).map(|_| {
+            "SSH channel closed without an exit status; remote outcome is unknown".to_string()
+        })
+    });
 
     // Russh uses -1 as a sentinel when ExitStatus was never received.
     let exit_code = raw_exit_code.filter(|c| *c >= 0);
@@ -1072,6 +1132,82 @@ fn server_by_id(ctx: &WebContext, server_id: &str) -> Result<Connection, String>
         .ok_or_else(|| "server not found".to_string())
 }
 
+pub(crate) fn ops_connection(ctx: &WebContext, server_id: &str) -> Result<Connection, String> {
+    server_by_id(ctx, server_id)
+}
+
+/// Called while the operation transaction owns the database lock. No cached
+/// token/grant can revive a revoked token or extend an expired one.
+pub(crate) fn ops_token_active_conn(conn: &crate::db::SqliteConn, token_id: &str) -> Result<(), String> {
+    let raw: Option<String> = conn.query_row("SELECT value FROM settings WHERE key=?1", [TOKENS_KEY], |r| r.get(0))
+        .optional().map_err(|e| e.to_string())?;
+    let tokens: Vec<McpToken> = serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(|e| e.to_string())?;
+    if tokens.iter().any(|t| t.id == token_id && token_is_active(t, now_secs())) { Ok(()) }
+    else { Err("MCP token is revoked or expired".into()) }
+}
+
+pub(crate) fn ops_identity_conn(conn: &crate::db::SqliteConn, server_id: &str) -> Result<Value, String> {
+    credentials::require_config_consistent(conn,server_id)?;
+    let connection = ConfigManager::list(conn).into_iter().find(|c| c.id == server_id).ok_or("server not found")?;
+    let endpoint = crate::db::KnownHostsManager::endpoint(&connection.host, connection.port);
+    let mut stmt = conn.prepare("SELECT key_type,fingerprint FROM known_hosts WHERE host=?1 ORDER BY key_type")
+        .map_err(|e| e.to_string())?;
+    let keys: Vec<Value> = stmt.query_map([endpoint], |r| Ok(json!({"keyType": r.get::<_,String>(0)?, "fingerprint":r.get::<_,String>(1)?})))
+        .map_err(|e| e.to_string())?.collect::<Result<_,_>>().map_err(|e| e.to_string())?;
+    if keys.is_empty() { return Err("Trust this server's exact host and SSH port from a Web terminal before enabling operations".into()); }
+    Ok(json!({"serverId": connection.id, "host": connection.host, "port": connection.port,
+        "username": connection.username, "authType": connection.auth_type, "authMode":connection.auth_mode,
+        "keyRef":connection.key_path, "hostKeys":keys}))
+}
+
+pub(crate) fn ops_identity(ctx: &WebContext, server_id: &str) -> Result<Value, String> {
+    let conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+    ops_identity_conn(&conn, server_id)
+}
+
+pub(crate) async fn ops_remote_exec(ctx: &WebContext, server_id: &str, command: &str, timeout: u64) -> Result<(String,String,i32),String> {
+    let identity = ops_identity(ctx, server_id)?;
+    ops_remote_exec_bound(ctx, server_id, command, timeout, &identity).await
+}
+
+/// Internal adapter-only transport. Never registered as an MCP/Web command.
+/// Uses the configured login account unchanged; sudo is exclusively the
+/// adapter's explicit `sudo -n`, never the legacy password wrapper.
+pub(crate) async fn ops_remote_exec_bound(ctx: &WebContext, server_id: &str, command: &str, timeout: u64, expected_identity: &Value) -> Result<(String,String,i32),String> {
+    super::ops::recheck_dispatch(ctx)?;
+    let (connection,password,passphrase,key_path) = {
+        let _snapshot=credentials::config_snapshot_lock()?;
+        // Read the identity and connection under the same lock so a concurrent
+        // edit cannot redirect the credentials between these two reads.
+        let connection={let conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+            if ops_identity_conn(&conn, server_id)? != *expected_identity {
+                return Err("server identity changed; create a new plan".into());
+            }
+            ConfigManager::list(&conn).into_iter().find(|c| c.id == server_id)
+                .ok_or("server not found")?};
+        let password = credentials::store_get(server_id, CredKind::Password)?;
+        let passphrase = credentials::store_get(server_id, CredKind::Passphrase)?;
+        let key_path = resolve_key_path(ctx, &connection)?;
+        (connection,password,passphrase,key_path)
+    };
+    let session_id = format!("ops-{}", uuid::Uuid::new_v4());
+    let pins = expected_identity["hostKeys"].as_array().ok_or("Missing pinned host keys")?.iter()
+        .filter_map(|k| k["fingerprint"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+    if pins.is_empty() { return Err("Missing pinned host keys".into()); }
+    let connect = ssh::SshManager::do_connect_with_pins(session_id.clone(), connection.host.clone(), connection.port,
+        connection.username.clone(), password, key_path, passphrase, "direct_root".into(), None, ctx.app.clone(), 120, 40, Some(pins));
+    let result = async {
+        let session = tokio::time::timeout(Duration::from_secs(20), connect).await
+            .map_err(|_| "SSH connection timed out".to_string())??;
+        ctx.ssh_mgr.lock().await.insert_session(session_id.clone(), session.clone(), ctx.app.clone());
+        if ops_identity(ctx, server_id)? != *expected_identity { return Err("server identity changed during SSH setup".into()); }
+        super::ops::recheck_dispatch(ctx)?;
+        ssh::session_exec_with_output(&session, command, timeout.clamp(1, 1800)).await
+    }.await;
+    disconnect_server(ctx, &session_id).await;
+    result
+}
+
 fn resolve_key_path(ctx: &WebContext, connection: &Connection) -> Result<Option<String>, String> {
     let Some(key_path) = connection.key_path.as_deref() else {
         return Ok(None);
@@ -1102,10 +1238,18 @@ async fn connect_server(ctx: &WebContext, connection: &Connection) -> Result<Str
     if connection.auth_mode == "sudo" {
         return Err("MCP execution is disabled for sudo-mode connections in this phase; use a dedicated non-root account with an explicit command allowlist.".into());
     }
-    let password = credentials::store_get(&connection.id, CredKind::Password)?;
-    let passphrase = credentials::store_get(&connection.id, CredKind::Passphrase)?;
-    let sudo_password = credentials::store_get(&connection.id, CredKind::SudoPassword)?;
-    let key_path = resolve_key_path(ctx, connection)?;
+    let (password,passphrase,key_path)={
+        let _snapshot=credentials::config_snapshot_lock()?;
+        {let conn=ctx.db.lock().map_err(|_|"database lock poisoned")?;
+            credentials::require_config_consistent(&conn,&connection.id)?;
+            let current=ConfigManager::list(&conn).into_iter().find(|c|c.id==connection.id).ok_or("server not found")?;
+            if current.host!=connection.host || current.port!=connection.port || current.username!=connection.username
+                || current.auth_type!=connection.auth_type || current.auth_mode!=connection.auth_mode || current.key_path!=connection.key_path {
+                return Err("Target server configuration changed; retry using its current authorization".into());
+            }
+        }
+        (credentials::store_get(&connection.id, CredKind::Password)?,credentials::store_get(&connection.id, CredKind::Passphrase)?,resolve_key_path(ctx, connection)?)
+    };
     let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
     let app = ctx.app.clone();
     let sid = session_id.clone();
@@ -1123,7 +1267,7 @@ async fn connect_server(ctx: &WebContext, connection: &Connection) -> Result<Str
         key_path,
         passphrase,
         auth_mode,
-        sudo_password,
+        None,
         app.clone(),
         120,
         40,
@@ -1269,13 +1413,107 @@ fn approval_matches(
         && approval.expires_at > now
 }
 
+/// Caller holds TOKEN_LOCK then AUTH_LOCK. Never trust the token or connection
+/// snapshot captured before an asynchronous SSH handshake.
+fn validate_current_authority(
+    ctx: &WebContext,
+    token: &McpToken,
+    tool: &str,
+    connection: &Connection,
+) -> Result<McpAuthorization, String> {
+    let now = now_secs();
+    if !load_tokens(ctx)?.iter().any(|stored| stored.id == token.id && token_is_active(stored, now)) {
+        return Err("MCP token is revoked or expired".into());
+    }
+    let authorizations = load_authorizations(ctx)?;
+    let authorization = authorization_for(&authorizations, &token.id, &connection.id, tool, now)
+        .ok_or("server/tool authorization was revoked or expired")?;
+    let current = server_by_id(ctx, &connection.id)?;
+    if current.host != connection.host
+        || current.port != connection.port
+        || current.username != connection.username
+        || current.auth_mode != connection.auth_mode
+        || authorization.host != current.host
+        || authorization.username != current.username
+    {
+        return Err("target server configuration changed; review its authorization again".into());
+    }
+    Ok(authorization.clone())
+}
+
+fn recheck_execution_authority(
+    ctx: &WebContext,
+    token: &McpToken,
+    tool: &str,
+    connection: &Connection,
+) -> Result<(), String> {
+    let _tokens = TOKEN_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "token lock poisoned".to_string())?;
+    let _authorizations = AUTH_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "authorization lock poisoned".to_string())?;
+    validate_current_authority(ctx, token, tool, connection).map(|_| ())
+}
+
+/// Recheck the current approval policy at dispatch, while holding the same
+/// locks as authorization updates. The pre-handshake grant may have allowed
+/// this read-only command without approval before an administrator tightened it.
+fn recheck_unapproved_ssh_exec_authority(
+    ctx: &WebContext,
+    token: &McpToken,
+    connection: &Connection,
+) -> Result<(), String> {
+    let _tokens = TOKEN_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "token lock poisoned".to_string())?;
+    let _authorizations = AUTH_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "authorization lock poisoned".to_string())?;
+    let current = validate_current_authority(ctx, token, "ssh_exec", connection)?;
+    if current.require_approval || current.command_policy == "approval-required" {
+        return Err("server/tool authorization now requires human approval; retry to request approval".into());
+    }
+    if !matches!(current.command_policy.as_str(), "read-only" | "allowlist") {
+        return Err("unknown command policy; denying execution".into());
+    }
+    Ok(())
+}
+
 enum ApprovalClaim {
-    Approved,
+    Approved(String),
     Pending(String),
 }
 
+/// Linearization point for an approved command after its SSH handshake. A
+/// claimed record is still revocable; only this transition commits dispatch.
+fn consume_claimed_approval(
+    ctx: &WebContext,
+    token: &McpToken,
+    tool: &str,
+    connection: &Connection,
+    hash: &str,
+    approval_id: &str,
+) -> Result<(), String> {
+    let _tokens = TOKEN_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "token lock poisoned".to_string())?;
+    let _authorizations = AUTH_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "authorization lock poisoned".to_string())?;
+    let _approvals = APPROVAL_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "approval lock poisoned".to_string())?;
+    validate_current_authority(ctx, token, tool, connection)?;
+    let now = now_secs();
+    let mut approvals = load_approvals(ctx)?;
+    let claimed = approvals.iter_mut().find(|item| item.id == approval_id)
+        .ok_or("approval is no longer available")?;
+    if claimed.status != "claimed"
+        || !approval_matches(claimed, &token.id, tool, &connection.id, connection, hash, now)
+    {
+        return Err("approval expired, was revoked, or was already consumed".into());
+    }
+    claimed.status = "used".to_string();
+    claimed.decided_at = Some(now);
+    save_approvals(ctx, &approvals)
+}
+
 /// Claim or create an approval while holding one process-wide lock. Approved
-/// records are marked used before any network work, so two concurrent calls
+/// records are marked claimed before any network work, so two concurrent calls
 /// cannot execute the same approval and a failed execution does not make it
 /// replayable.
 fn claim_approval(
@@ -1286,20 +1524,26 @@ fn claim_approval(
     command: &str,
     hash: &str,
 ) -> Result<ApprovalClaim, String> {
+    let _tokens = TOKEN_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "token lock poisoned".to_string())?;
+    let _authorizations = AUTH_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "authorization lock poisoned".to_string())?;
     let lock = APPROVAL_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock
         .lock()
         .map_err(|_| "approval lock poisoned".to_string())?;
+    validate_current_authority(ctx, token, tool, connection)?;
     let now = now_secs();
     let mut approvals = load_approvals(ctx)?;
     if let Some(existing) = approvals.iter_mut().find(|item| {
         item.status == "approved"
             && approval_matches(item, &token.id, tool, &connection.id, connection, hash, now)
     }) {
-        existing.status = "used".to_string();
+        existing.status = "claimed".to_string();
         existing.decided_at = Some(now);
+        let id = existing.id.clone();
         save_approvals(ctx, &approvals)?;
-        return Ok(ApprovalClaim::Approved);
+        return Ok(ApprovalClaim::Approved(id));
     }
     if let Some(existing) = approvals.iter().find(|item| {
         item.status == "pending"
@@ -1479,6 +1723,7 @@ async fn tool_ssh_get_status(
         ));
     }
     let connection = server_by_id(ctx, &server_id)?;
+    recheck_execution_authority(ctx, token, "ssh_get_status", &connection)?;
     let session_id = match connect_server(ctx, &connection).await {
         Ok(sid) => sid,
         Err(err) => {
@@ -1498,6 +1743,7 @@ async fn tool_ssh_get_status(
         }
     };
     let result = async {
+        recheck_execution_authority(ctx, token, "ssh_get_status", &connection)?;
         let session = session_for(ctx, &session_id).await?;
         ssh::session_exec_with_output(&session, cmd, SSH_COMMAND_TIMEOUT_SECS).await
     }
@@ -1507,7 +1753,7 @@ async fn tool_ssh_get_status(
     match result {
         Ok((stdout, stderr, code)) => {
             let outcome = normalize_outcome(&stdout, &stderr, Some(code), None);
-            let is_err = outcome.exit_code.map(|c| c != 0).unwrap_or(false);
+            let is_err = outcome.exit_code != Some(0) || outcome.error.is_some();
             let status = if is_err { "failed" } else { "success" };
             audit_mcp(
                 ctx,
@@ -1579,6 +1825,7 @@ async fn tool_ssh_exec(
         ));
     };
     let connection = server_by_id(ctx, &server_id)?;
+    recheck_execution_authority(ctx, token, "ssh_exec", &connection)?;
     let policy = authorization.command_policy.as_str();
     if !matches!(policy, "read-only" | "allowlist" | "approval-required") {
         return Ok(record_denied_or_error(
@@ -1618,14 +1865,15 @@ async fn tool_ssh_exec(
     let hash = canonical_args_hash("ssh_exec", &connection, norm_args);
 
     let needs_approval = authorization.require_approval || policy == "approval-required";
-    let approval_label = if needs_approval {
+    let approval_id = if needs_approval {
         match claim_approval(ctx, token, "ssh_exec", &connection, &command, &hash)? {
             ApprovalClaim::Pending(id) => return Ok(approval_required_result(&id)),
-            ApprovalClaim::Approved => "approved",
+            ApprovalClaim::Approved(id) => Some(id),
         }
     } else {
-        "not-required"
+        None
     };
+    let approval_label = if approval_id.is_some() { "approved" } else { "not-required" };
 
     let session_id = match connect_server(ctx, &connection).await {
         Ok(sid) => sid,
@@ -1647,6 +1895,11 @@ async fn tool_ssh_exec(
     };
     let result = async {
         let session = session_for(ctx, &session_id).await?;
+        if let Some(id) = approval_id.as_deref() {
+            consume_claimed_approval(ctx, token, "ssh_exec", &connection, &hash, id)?;
+        } else {
+            recheck_unapproved_ssh_exec_authority(ctx, token, &connection)?;
+        }
         ssh::session_exec_with_output(&session, &command, timeout).await
     }
     .await;
@@ -1655,7 +1908,7 @@ async fn tool_ssh_exec(
     match result {
         Ok((stdout, stderr, code)) => {
             let outcome = normalize_outcome(&stdout, &stderr, Some(code), None);
-            let is_err = outcome.exit_code.map(|c| c != 0).unwrap_or(false);
+            let is_err = outcome.exit_code != Some(0) || outcome.error.is_some();
             let status = if is_err { "failed" } else { "success" };
             audit_mcp(
                 ctx,
@@ -1721,6 +1974,7 @@ async fn tool_docker_list(
         ));
     }
     let connection = server_by_id(ctx, &server_id)?;
+    recheck_execution_authority(ctx, token, "docker_list", &connection)?;
     let session_id = match connect_server(ctx, &connection).await {
         Ok(sid) => sid,
         Err(err) => {
@@ -1740,6 +1994,7 @@ async fn tool_docker_list(
         }
     };
     let result = async {
+        recheck_execution_authority(ctx, token, "docker_list", &connection)?;
         let session = session_for(ctx, &session_id).await?;
         let cache = cache_for(ctx).await?;
         server::docker_container_list(&session, &*cache, &session_id).await
@@ -1821,6 +2076,7 @@ async fn tool_docker_logs(
         ));
     }
     let connection = server_by_id(ctx, &server_id)?;
+    recheck_execution_authority(ctx, token, "docker_logs", &connection)?;
     let session_id = match connect_server(ctx, &connection).await {
         Ok(sid) => sid,
         Err(err) => {
@@ -1840,6 +2096,7 @@ async fn tool_docker_logs(
         }
     };
     let result = async {
+        recheck_execution_authority(ctx, token, "docker_logs", &connection)?;
         let session = session_for(ctx, &session_id).await?;
         ssh::session_exec_with_output(&session, &cmd, SSH_COMMAND_TIMEOUT_SECS).await
     }
@@ -1849,7 +2106,7 @@ async fn tool_docker_logs(
     match result {
         Ok((stdout, stderr, code)) => {
             let outcome = normalize_outcome(&stdout, &stderr, Some(code), None);
-            let is_err = outcome.exit_code.map(|c| c != 0).unwrap_or(false);
+            let is_err = outcome.exit_code != Some(0) || outcome.error.is_some();
             let status = if is_err { "failed" } else { "success" };
             audit_mcp(
                 ctx,
@@ -1918,16 +2175,17 @@ async fn tool_docker_restart(
         ));
     }
     let connection = server_by_id(ctx, &server_id)?;
+    recheck_execution_authority(ctx, token, "docker_restart", &connection)?;
 
     let mut norm_args = BTreeMap::new();
     norm_args.insert("serverId", Value::String(server_id.clone()));
     norm_args.insert("container", Value::String(container.clone()));
     let hash = canonical_args_hash("docker_restart", &connection, norm_args);
 
-    match claim_approval(ctx, token, "docker_restart", &connection, &command, &hash)? {
+    let approval_id = match claim_approval(ctx, token, "docker_restart", &connection, &command, &hash)? {
         ApprovalClaim::Pending(id) => return Ok(approval_required_result(&id)),
-        ApprovalClaim::Approved => {}
-    }
+        ApprovalClaim::Approved(id) => id,
+    };
 
     let session_id = match connect_server(ctx, &connection).await {
         Ok(sid) => sid,
@@ -1949,6 +2207,7 @@ async fn tool_docker_restart(
     };
     let result = async {
         let session = session_for(ctx, &session_id).await?;
+        consume_claimed_approval(ctx, token, "docker_restart", &connection, &hash, &approval_id)?;
         ssh::session_exec_with_output(&session, &command, SSH_COMMAND_TIMEOUT_SECS).await
     }
     .await;
@@ -1957,7 +2216,7 @@ async fn tool_docker_restart(
     match result {
         Ok((stdout, stderr, code)) => {
             let outcome = normalize_outcome(&stdout, &stderr, Some(code), None);
-            let is_err = outcome.exit_code.map(|c| c != 0).unwrap_or(false);
+            let is_err = outcome.exit_code != Some(0) || outcome.error.is_some();
             let status = if is_err { "failed" } else { "success" };
             audit_mcp(
                 ctx,
@@ -2025,6 +2284,7 @@ async fn tool_system_logs(
         ));
     }
     let connection = server_by_id(ctx, &server_id)?;
+    recheck_execution_authority(ctx, token, "system_logs", &connection)?;
     let session_id = match connect_server(ctx, &connection).await {
         Ok(sid) => sid,
         Err(err) => {
@@ -2044,6 +2304,7 @@ async fn tool_system_logs(
         }
     };
     let result = async {
+        recheck_execution_authority(ctx, token, "system_logs", &connection)?;
         let session = session_for(ctx, &session_id).await?;
         ssh::session_exec_with_output(&session, &command, SSH_COMMAND_TIMEOUT_SECS).await
     }
@@ -2053,7 +2314,7 @@ async fn tool_system_logs(
     match result {
         Ok((stdout, stderr, code)) => {
             let outcome = normalize_outcome(&stdout, &stderr, Some(code), None);
-            let is_err = outcome.exit_code.map(|c| c != 0).unwrap_or(false);
+            let is_err = outcome.exit_code != Some(0) || outcome.error.is_some();
             let status = if is_err { "failed" } else { "success" };
             audit_mcp(
                 ctx,
@@ -2110,6 +2371,10 @@ async fn call_tool(ctx: &WebContext, token: &McpToken, params: &Value) -> Result
         "docker_logs" => tool_docker_logs(ctx, token, &args).await,
         "docker_restart" => tool_docker_restart(ctx, token, &args).await,
         "system_logs" => tool_system_logs(ctx, token, &args).await,
+        "ops_capabilities" | "ops_plan" | "ops_plan_status" | "ops_cancel_plan" => {
+            let result = super::ops::mcp_call(ctx, &token.id, &token.name, name, args).await?;
+            Ok(json_content(result, false))
+        }
         other => Err(format!("unknown tool: {}", other)),
     }
 }
@@ -2122,7 +2387,7 @@ async fn tools_list(ctx: &WebContext, token: &McpToken) -> Result<Value, String>
         .filter(|auth| auth.token_id == token.id && authorization_active(*auth, now))
         .flat_map(|auth| auth.tools.iter().cloned())
         .collect();
-    let tools: Vec<Value> = tool_definitions()
+    let mut tools: Vec<Value> = tool_definitions()
         .into_iter()
         .filter(|tool| {
             tool.get("name")
@@ -2131,6 +2396,7 @@ async fn tools_list(ctx: &WebContext, token: &McpToken) -> Result<Value, String>
                 .unwrap_or(false)
         })
         .collect();
+    tools.extend(super::ops::mcp_tools(ctx, &token.id)?);
     Ok(json!({ "tools": tools }))
 }
 
@@ -2287,16 +2553,22 @@ pub fn revoke_token(ctx: &WebContext, id: &str) -> Result<Value, String> {
         .find(|token| token.id == id)
         .ok_or("token not found")?;
     token.revoked_at = Some(now);
-    save_tokens(ctx, &tokens)?;
     let mut approvals = load_approvals(ctx)?;
     for approval in approvals
         .iter_mut()
-        .filter(|item| item.token_id == id && matches!(item.status.as_str(), "pending" | "approved"))
+        .filter(|item| item.token_id == id && matches!(item.status.as_str(), "pending" | "approved" | "claimed"))
     {
         approval.status = "denied".to_string();
         approval.decided_at = Some(now);
     }
-    save_approvals(ctx, &approvals)?;
+    // Token revocation and all unexecuted operation authorizations are one
+    // transaction; no concurrent approver can observe only half the change.
+    let mut conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", rusqlite::params![TOKENS_KEY,serde_json::to_string(&tokens).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)", rusqlite::params![APPROVALS_KEY,serde_json::to_string(&approvals).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+    super::ops::invalidate_token(&tx, id)?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(json!({ "ok": true }))
 }
 
@@ -2391,7 +2663,7 @@ pub fn decide_approval(ctx: &WebContext, id: &str, approve: bool) -> Result<Valu
 pub async fn handler(
     State(state): State<std::sync::Arc<AppState>>,
     headers: HeaderMap,
-    payload: Result<Json<Value>, JsonRejection>,
+    payload: Result<Json<UniqueJson>, JsonRejection>,
 ) -> Response {
     if !auth::origin_allowed(&state.allowed_origins, &headers, state.trust_proxy) {
         return unauthorized("origin not allowed");
@@ -2407,7 +2679,7 @@ pub async fn handler(
         )
             .into_response();
     }
-    let Json(body) = match payload {
+    let Json(UniqueJson(body)) = match payload {
         Ok(payload) => payload,
         Err(_) => return jsonrpc_error(Value::Null, "invalid JSON-RPC body"),
     };
@@ -2559,7 +2831,7 @@ pub fn set_authorizations(ctx: &WebContext, value: Value) -> Result<Value, Strin
     let mut changed = false;
     for approval in approvals
         .iter_mut()
-        .filter(|item| matches!(item.status.as_str(), "pending" | "approved"))
+        .filter(|item| matches!(item.status.as_str(), "pending" | "approved" | "claimed"))
     {
         if authorization_for(
             &authorizations,
@@ -2610,8 +2882,8 @@ mod tests {
                  has_sudo_password INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS op_log (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, host TEXT NOT NULL,
-                 username TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, server_host TEXT NOT NULL,
+                 server_username TEXT NOT NULL, op TEXT NOT NULL, command TEXT NOT NULL,
                  result TEXT NOT NULL, detail TEXT NOT NULL
              );",
         )
@@ -2776,6 +3048,179 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_json_fields_are_rejected_before_values_can_be_overwritten() {
+        for raw in [
+            r#"{"method":"tools/call","method":"ping"}"#,
+            r#"{"params":{"arguments":{"serverId":"s1","serverId":"s2"}}}"#,
+            r#"{"params":{"arguments":{"container":"web","\u0063ontainer":"db"}}}"#,
+            r#"{"params":[{"port":22,"port":23}]}"#,
+        ] {
+            assert!(serde_json::from_str::<UniqueJson>(raw).is_err(), "{raw}");
+        }
+        let decoded = serde_json::from_str::<UniqueJson>(
+            r#"{"a":[null,true,false,-2,3,1.5,"ok"],"nested":{"a":1}}"#,
+        ).unwrap();
+        assert_eq!(decoded.0["a"][5], json!(1.5));
+        assert_eq!(decoded.0["nested"]["a"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn mcp_client_cannot_call_administrator_approval_or_arbitrary_shell() {
+        let ctx = test_ctx();
+        let connection = insert_server(&ctx, "s1", "127.0.0.1", 1, "ops");
+        let token_id = create_token(&ctx, "untrusted-client").unwrap()["id"].clone();
+        let token = load_tokens(&ctx).unwrap().into_iter().next().unwrap();
+        set_authorizations(&ctx, json!([{
+            "tokenId": token_id, "serverId": connection.id, "serverName": "s1", "host": "", "username": "",
+            "tools": ["ssh_exec"], "commandPolicy": "approval-required", "requireApproval": true, "expiresAt": null
+        }])).unwrap();
+        for name in ["approve", "execute", "ai_terminal_approve", "ops_approve", "ops_execute"] {
+            assert!(call_tool(&ctx, &token, &json!({"name": name, "arguments": {"id": "x"}})).await.is_err());
+        }
+        let result = call_tool(&ctx, &token, &json!({
+            "name": "ssh_exec", "arguments": {"serverId": "s1", "command": "sh -c id"}
+        })).await.unwrap();
+        assert_eq!(result["isError"], json!(true));
+        assert!(load_approvals(&ctx).unwrap().is_empty());
+        let logs: i64 = ctx.db.lock().unwrap().query_row("SELECT COUNT(*) FROM op_log", [], |row| row.get(0)).unwrap();
+        assert_eq!(logs, 1, "denial must be audited against the production schema");
+    }
+
+    #[test]
+    fn approval_claim_revalidates_revocation_expiry_and_target_after_snapshot() {
+        let ctx = test_ctx();
+        let connection = insert_server(&ctx, "s1", "10.0.0.1", 22, "ops");
+        let created = create_token(&ctx, "claim-validation").unwrap();
+        let token = load_tokens(&ctx).unwrap().into_iter().next().unwrap();
+        let grant = json!([{
+            "tokenId": created["id"], "serverId": "s1", "serverName": "s1",
+            "host": "10.0.0.1", "username": "ops", "tools": ["docker_restart"],
+            "commandPolicy": "approval-required", "requireApproval": true, "expiresAt": null
+        }]);
+        set_authorizations(&ctx, grant.clone()).unwrap();
+        let claim = || claim_approval(&ctx, &token, "docker_restart", &connection, "docker restart web", "hash");
+        let id = match claim().unwrap() {
+            ApprovalClaim::Pending(id) => id,
+            _ => panic!("first claim must need approval"),
+        };
+        decide_approval(&ctx, &id, true).unwrap();
+
+        // Authorization can expire between authentication and the atomic claim.
+        let mut expired = load_authorizations(&ctx).unwrap();
+        expired[0].expires_at = Some(iso8601(now_secs() - 1));
+        save_json(&ctx, AUTH_KEY, &expired).unwrap();
+        assert!(claim().is_err());
+        assert_eq!(load_approvals(&ctx).unwrap()[0].status, "approved");
+
+        set_authorizations(&ctx, grant.clone()).unwrap();
+        insert_server(&ctx, "s1", "10.0.0.2", 22, "ops");
+        assert!(claim().is_err());
+        insert_server(&ctx, "s1", "10.0.0.1", 22, "ops");
+
+        set_authorizations(&ctx, json!([])).unwrap();
+        assert!(claim().is_err());
+        set_authorizations(&ctx, grant).unwrap();
+        revoke_token(&ctx, &token.id).unwrap();
+        assert!(claim().is_err());
+        assert!(recheck_execution_authority(&ctx, &token, "docker_restart", &connection).is_err());
+    }
+
+    #[test]
+    fn unapproved_exec_rechecks_policy_tightened_after_initial_authorization() {
+        let ctx = test_ctx();
+        let connection = insert_server(&ctx, "s1", "10.0.0.1", 22, "ops");
+        let token_id = create_token(&ctx, "policy-change").unwrap()["id"].clone();
+        let token = load_tokens(&ctx).unwrap().into_iter().next().unwrap();
+        let initial_grant = json!([{
+            "tokenId": token_id, "serverId": "s1", "serverName": "s1", "host": "", "username": "",
+            "tools": ["ssh_exec"], "commandPolicy": "read-only", "requireApproval": false, "expiresAt": null
+        }]);
+        for (policy, require_approval) in [("read-only", true), ("approval-required", false)] {
+            set_authorizations(&ctx, initial_grant.clone()).unwrap();
+            assert!(recheck_unapproved_ssh_exec_authority(&ctx, &token, &connection).is_ok());
+            let snapshot = load_authorizations(&ctx).unwrap();
+            assert!(!snapshot[0].require_approval);
+            assert_eq!(snapshot[0].command_policy, "read-only");
+
+            // Simulate the administrator updating the grant during SSH setup.
+            // The token, tool and server remain authorized, but approval is now
+            // required. Presence-only authorization must not permit dispatch.
+            let mut tightened = initial_grant.clone();
+            tightened[0]["commandPolicy"] = json!(policy);
+            tightened[0]["requireApproval"] = json!(require_approval);
+            set_authorizations(&ctx, tightened).unwrap();
+            assert!(recheck_execution_authority(&ctx, &token, "ssh_exec", &connection).is_ok());
+            assert!(recheck_unapproved_ssh_exec_authority(&ctx, &token, &connection)
+                .unwrap_err().contains("requires human approval"));
+        }
+        // An unknown persisted policy also fails closed at the dispatch check.
+        let mut invalid = load_authorizations(&ctx).unwrap();
+        invalid[0].command_policy = "unknown".into();
+        invalid[0].require_approval = false;
+        save_json(&ctx, AUTH_KEY, &invalid).unwrap();
+        assert!(recheck_unapproved_ssh_exec_authority(&ctx, &token, &connection)
+            .unwrap_err().contains("unknown command policy"));
+    }
+
+    #[test]
+    fn one_token_keeps_independent_grants_for_multiple_servers() {
+        let ctx = test_ctx();
+        let first = insert_server(&ctx, "s1", "10.0.0.1", 22, "ops");
+        let second = insert_server(&ctx, "s2", "10.0.0.2", 2222, "ops");
+        let token_id = create_token(&ctx, "multi-server").unwrap()["id"].clone();
+        let token = load_tokens(&ctx).unwrap().into_iter().next().unwrap();
+        set_authorizations(&ctx, json!([
+            {"tokenId": token_id, "serverId": "s1", "serverName": "s1", "host": "", "username": "",
+             "tools": ["docker_restart"], "commandPolicy": "approval-required", "requireApproval": true, "expiresAt": null},
+            {"tokenId": token_id, "serverId": "s2", "serverName": "s2", "host": "", "username": "",
+             "tools": ["ssh_get_status"], "commandPolicy": "read-only", "requireApproval": false, "expiresAt": null}
+        ])).unwrap();
+        assert_eq!(load_authorizations(&ctx).unwrap().len(), 2);
+        assert!(recheck_execution_authority(&ctx, &token, "docker_restart", &first).is_ok());
+        assert!(recheck_execution_authority(&ctx, &token, "ssh_get_status", &second).is_ok());
+        assert!(recheck_execution_authority(&ctx, &token, "docker_restart", &second).is_err());
+    }
+
+    #[test]
+    fn claimed_approval_expires_or_stays_revoked_across_regrant_before_dispatch() {
+        let ctx = test_ctx();
+        let connection = insert_server(&ctx, "s1", "10.0.0.1", 22, "ops");
+        let token_id = create_token(&ctx, "handshake-race").unwrap()["id"].clone();
+        let token = load_tokens(&ctx).unwrap().into_iter().next().unwrap();
+        let grant = json!([{
+            "tokenId": token_id, "serverId": "s1", "serverName": "s1", "host": "", "username": "",
+            "tools": ["docker_restart"], "commandPolicy": "approval-required", "requireApproval": true, "expiresAt": null
+        }]);
+        set_authorizations(&ctx, grant.clone()).unwrap();
+        let create_claim = || {
+            let id = match claim_approval(&ctx, &token, "docker_restart", &connection, "docker restart web", "hash").unwrap() {
+                ApprovalClaim::Pending(id) => id,
+                _ => panic!("expected fresh approval"),
+            };
+            decide_approval(&ctx, &id, true).unwrap();
+            match claim_approval(&ctx, &token, "docker_restart", &connection, "docker restart web", "hash").unwrap() {
+                ApprovalClaim::Approved(claimed) => assert_eq!(claimed, id),
+                _ => panic!("expected claimed approval"),
+            }
+            id
+        };
+        let expired_id = create_claim();
+        let mut rows = load_approvals(&ctx).unwrap();
+        rows.iter_mut().find(|row| row.id == expired_id).unwrap().expires_at = now_secs() - 1;
+        save_approvals(&ctx, &rows).unwrap();
+        assert!(consume_claimed_approval(&ctx, &token, "docker_restart", &connection, "hash", &expired_id).is_err());
+
+        let revoked_id = create_claim();
+        set_authorizations(&ctx, json!([])).unwrap();
+        set_authorizations(&ctx, grant).unwrap();
+        assert!(consume_claimed_approval(&ctx, &token, "docker_restart", &connection, "hash", &revoked_id).is_err());
+
+        let valid_id = create_claim();
+        consume_claimed_approval(&ctx, &token, "docker_restart", &connection, "hash", &valid_id).unwrap();
+        assert!(consume_claimed_approval(&ctx, &token, "docker_restart", &connection, "hash", &valid_id).is_err());
+    }
+
+    #[test]
     fn output_normalization_separates_stdout_stderr_preserves_utf8_and_unknown_exit() {
         let huge_stdout = "😀".repeat(12_000); // 48 KiB > 32 KiB stdout cap
         let stderr = "stderr warning: password=secret\nreal diagnostic line";
@@ -2786,6 +3231,7 @@ mod tests {
         assert!(outcome.truncated);
         assert!(outcome.stdout.len() <= MAX_STDOUT_BYTES);
         assert_eq!(outcome.exit_code, None); // -1 must become None, never 0
+        assert!(outcome.error.as_deref().unwrap().contains("outcome is unknown"));
         assert!(!outcome.stderr.contains("secret"));
         assert!(outcome.stderr.contains("real diagnostic line"));
         assert!(outcome.summary.chars().count() <= SUMMARY_MAX_CHARS);
@@ -2881,7 +3327,7 @@ mod tests {
 
         let approval_id = match claim_approval(&ctx, &tok_row, "ssh_exec", &conn, "uptime", &hash).unwrap() {
             ApprovalClaim::Pending(id) => id,
-            ApprovalClaim::Approved => panic!("must be pending first"),
+            ApprovalClaim::Approved(_) => panic!("must be pending first"),
         };
         decide_approval(&ctx, &approval_id, true).unwrap();
         // Second decide must fail.
@@ -2890,7 +3336,7 @@ mod tests {
         // First claim consumes approval; second claim cannot replay it.
         assert!(matches!(
             claim_approval(&ctx, &tok_row, "ssh_exec", &conn, "uptime", &hash).unwrap(),
-            ApprovalClaim::Approved
+            ApprovalClaim::Approved(_)
         ));
         assert!(matches!(
             claim_approval(&ctx, &tok_row, "ssh_exec", &conn, "uptime", &hash).unwrap(),
@@ -3034,8 +3480,8 @@ mod tests {
         let h2 = hash.clone();
         let t1 = std::thread::spawn(move || claim_approval(&ctx1, &tok1, "docker_restart", &c1, "docker restart web", &h1).unwrap());
         let t2 = std::thread::spawn(move || claim_approval(&ctx2, &tok2, "docker_restart", &c2, "docker restart web", &h2).unwrap());
-        let wins = matches!(t1.join().unwrap(), ApprovalClaim::Approved) as u8
-            + matches!(t2.join().unwrap(), ApprovalClaim::Approved) as u8;
+        let wins = matches!(t1.join().unwrap(), ApprovalClaim::Approved(_)) as u8
+            + matches!(t2.join().unwrap(), ApprovalClaim::Approved(_)) as u8;
         assert_eq!(wins, 1);
 
         // Error sanitizer redacts secrets and caps size.

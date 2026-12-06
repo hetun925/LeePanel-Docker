@@ -286,8 +286,8 @@ export const AI_PANEL_TEXT = {
     en: 'Let trusted AI clients use authorized server capabilities through MCP.',
   },
   phaseNotice: {
-    zh: '第二阶段：MCP HTTP 端点、令牌、授权、审批和 SSH 工具执行已接入；Web 编译、Rust 100/100、known_hosts RSA 别名与 SSH 输出上限修复和本地 MCP+SSH 集成已通过。尚未用 Codex/Claude Code 官方客户端验收，未实现 SSE；生产升级需单独确认。',
-    en: 'Phase 2: MCP HTTP endpoint, tokens, authorizations, approvals and SSH tools are wired; Web compile, Rust 100/100 tests, known_hosts RSA alias and SSH output-cap fixes, and local MCP+SSH integration passed. Official Codex/Claude Code clients are not verified; SSE is not implemented and production promotion needs a separate confirmation.',
+    zh: 'MCP 按 Token、服务器和工具检查权限。AI 可通过 ops_plan 提交结构化运维计划，由你登录 Web 审批后执行；请在“审批式运维”中单独设置权限。Codex、Claude Code 和 Antigravity 官方客户端仍需实测验收，传输暂不支持 SSE。',
+    en: 'MCP checks access per token, server and tool. AI can submit structured operation plans with ops_plan for your approval in Web; configure separate grants in Approved operations. Official Codex, Claude Code and Antigravity clients still require acceptance testing. SSE transport is not supported.',
   },
   serviceStatus: { zh: 'MCP 服务状态', en: 'MCP service status' },
   serviceState: { zh: '运行状态', en: 'Service state' },

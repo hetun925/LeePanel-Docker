@@ -3,6 +3,75 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::{DbPool, ssh, ssh::SshManager, server, db};
 use server::*;
 
+fn require_legacy_docker_installation_safe() -> Result<(), String> {
+    if cfg!(feature = "web") {
+        return Err("Web/Docker 安全暂停：Docker 安装/卸载需要经过审核的发行版与 fnOS 兼容适配器，当前不会执行远程修改。 / Docker installation/removal is disabled pending an audited OS/fnOS adapter.".into());
+    }
+    Ok(())
+}
+
+fn require_legacy_firewall_write_safe() -> Result<(), String> {
+    if cfg!(feature = "web") {
+        return Err("Web/Docker 安全暂停：防火墙修改需要规则备份、可靠定时回滚及新 SSH 连接验证，当前不会执行远程修改。 / Firewall writes are disabled pending a verified rollback and independent SSH connectivity adapter.".into());
+    }
+    Ok(())
+}
+
+fn is_docker_system_package(package: &str) -> bool {
+    matches!(package, "docker" | "docker.io" | "docker-ce" | "docker-ce-cli" |
+        "docker-ce-rootless-extras" | "docker-buildx-plugin" | "docker-compose-plugin" |
+        "docker-compose" | "containerd" | "containerd.io" | "runc" | "moby-engine" | "moby-cli")
+}
+
+#[cfg(all(test, feature = "web", not(feature = "desktop")))]
+mod legacy_safety_hold_tests {
+    use super::*;
+    use crate::runtime::{AppHandle, Manager};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn unsafe_legacy_writes_and_invalid_log_inputs_fail_before_ssh_lookup() {
+        // Deliberately no SSH session or database schema. Reaching either would
+        // produce a different error; all paths must stop at the safety hold.
+        let db = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let manager = Arc::new(AsyncMutex::new(SshManager::new()));
+        let app = AppHandle::new(
+            db, manager.clone(), Arc::new(AsyncMutex::new(crate::tunnel::TunnelManager::new())),
+            Arc::new(Mutex::new(HashMap::new())), Arc::new(Mutex::new(HashMap::new())),
+        );
+        let sid = "does-not-exist";
+        let add = server_firewall_add(app.state(), app.state(), sid, "443", "tcp", "allow", None).await.unwrap_err();
+        let remove = server_firewall_remove(app.state(), app.state(), sid, "443", "tcp", "allow", None).await.unwrap_err();
+        let enable = server_firewall_toggle(app.state(), app.state(), sid, true).await.unwrap_err();
+        let disable = server_firewall_toggle(app.state(), app.state(), sid, false).await.unwrap_err();
+        for error in [add, remove, enable, disable] {
+            assert!(error.contains("Firewall writes are disabled"), "{error}");
+        }
+        let install = server_install_docker(app.state(), app.clone(), sid, false).await.unwrap_err();
+        let uninstall = server_uninstall_docker(app.state(), app.clone(), sid).await.unwrap_err();
+        let software = server_software_action(app.state(), app.state(), app.clone(), sid, "docker", "install", "", "Docker").await.unwrap_err();
+        let custom = custom_software_action(app.state(), app.state(), app.clone(), sid, "docker.io", "install", "Docker").await.unwrap_err();
+        for error in [install, uninstall, software, custom] {
+            assert!(error.contains("Docker installation/removal is disabled"), "{error}");
+        }
+        for service in ["nginx;id", "$(id)", "--all"] {
+            let error = crate::commands::server::server_get_service_info(app.state(), sid, service).await.unwrap_err();
+            assert!(error.contains("Invalid service name"), "{error}");
+        }
+        for invalid in ["2024-01-01T00:00';id;#", "2024-01-01T00:00\n", "2023-02-29T00:00"] {
+            let error = server_read_site_log(app.state(), sid, "/var/log/nginx/access.log", 100, Some(invalid), None).await.unwrap_err();
+            assert!(error.contains("Invalid site log date"), "{error}");
+            let error = server_read_site_log(app.state(), sid, "/var/log/nginx/access.log", 100, None, Some(invalid)).await.unwrap_err();
+            assert!(error.contains("Invalid site log date"), "{error}");
+        }
+        for domain in ["$(id)", "example.com\";id;#", "example.com\n"] {
+            let error = server_get_site_logs(app.state(), sid, domain).await.unwrap_err();
+            assert!(error.contains("Invalid domain"), "{error}");
+        }
+    }
+}
+
 // ===== Site Commands =====
 
 // ponytail: list sites directly from Nginx via SSH (10-min read cache)
@@ -300,6 +369,7 @@ pub async fn server_firewall_add(
     action: &str,
     source: Option<&str>,
 ) -> Result<String, String> {
+    require_legacy_firewall_write_safe()?;
     // 权限模型 v8：参数白名单校验，防防火墙命令注入
     crate::permissions::validate_firewall_port(port)?;
     crate::permissions::validate_firewall_protocol(protocol)?;
@@ -332,6 +402,7 @@ pub async fn server_firewall_remove(
     action: &str,
     source: Option<&str>,
 ) -> Result<String, String> {
+    require_legacy_firewall_write_safe()?;
     // 权限模型 v8：参数白名单校验，防防火墙命令注入
     crate::permissions::validate_firewall_port(port)?;
     crate::permissions::validate_firewall_protocol(protocol)?;
@@ -361,6 +432,7 @@ pub async fn server_firewall_toggle(
     session_id: &str,
     enable: bool,
 ) -> Result<FirewallToggleResult, String> {
+    require_legacy_firewall_write_safe()?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -495,6 +567,7 @@ pub async fn server_software_action(
     options: &str,
     display_name: &str,
 ) -> Result<String, String> {
+    if is_docker_system_package(software) { require_legacy_docker_installation_safe()?; }
     // 权限模型 v8：参数白名单校验（software / action / options 均会进入远端脚本；
     // display_name 由 server::software_action 内部净化）
     crate::permissions::validate_software_name(software)?;
@@ -664,6 +737,7 @@ pub async fn server_get_site_logs(
     session_id: &str,
     domain: &str,
 ) -> Result<Vec<SiteLogInfo>, String> {
+    crate::permissions::validate_domain(domain)?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -680,6 +754,7 @@ pub async fn server_read_site_log(
     date_from: Option<&str>,
     date_to: Option<&str>,
 ) -> Result<String, String> {
+    server::normalize_site_log_date_range(date_from, date_to)?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -708,6 +783,7 @@ pub async fn server_install_docker(
     session_id: &str,
     use_mirror: bool,
 ) -> Result<String, String> {
+    require_legacy_docker_installation_safe()?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -723,6 +799,7 @@ pub async fn server_uninstall_docker(
     app: crate::runtime::AppHandle,
     session_id: &str,
 ) -> Result<String, String> {
+    require_legacy_docker_installation_safe()?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -1057,6 +1134,7 @@ pub async fn custom_software_action(
     action: &str,
     display_name: &str,
 ) -> Result<String, String> {
+    if is_docker_system_package(package_name) { require_legacy_docker_installation_safe()?; }
     // 权限模型 v8：参数白名单校验（ASCII 严格包名，比 server.rs 内联校验更严）
     crate::permissions::validate_package_name(package_name)?;
     crate::permissions::validate_software_action(action)?;

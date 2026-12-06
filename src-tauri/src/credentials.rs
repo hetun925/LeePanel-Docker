@@ -18,6 +18,44 @@ use std::sync::Mutex;
 #[cfg(all(feature = "desktop", test))]
 use std::sync::LazyLock;
 
+/// Keep connection metadata and its external credential store one observable
+/// snapshot. Acquire this before either the app database or credential vault;
+/// never retain the guard across an await or SSH handshake.
+static CONFIG_SNAPSHOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const CONFIG_PENDING_PREFIX:&str="credentials.config_update_pending:";
+
+pub fn config_snapshot_lock()->Result<std::sync::MutexGuard<'static,()>,String> {
+    CONFIG_SNAPSHOT_LOCK.lock().map_err(|_|"Connection credential snapshot lock poisoned".into())
+}
+
+pub fn require_config_consistent(conn:&rusqlite::Connection,id:&str)->Result<(),String> {
+    if config_update_pending(conn,id)? {return Err("Connection credential update was interrupted; explicitly re-enter or clear its credentials before connecting".into());}
+    Ok(())
+}
+
+fn config_update_pending(conn:&rusqlite::Connection,id:&str)->Result<bool,String> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",[format!("{CONFIG_PENDING_PREFIX}{id}")],|row|row.get(0))
+        .map_err(|_|"Cannot verify connection credential consistency".to_string())
+}
+
+/// A vault write and connection metadata update use separate storage handles.
+/// Persist a fail-closed marker before either changes, and remove it only once
+/// both complete. A storage error or process crash cannot expose new secrets
+/// with an old target after restart. The encryption format is unchanged.
+pub fn update_config_snapshot<T>(db:&crate::DbPool,id:&str,update:impl FnOnce(bool)->Result<T,String>)->Result<T,String> {
+    let _snapshot=config_snapshot_lock()?;
+    let marker=format!("{CONFIG_PENDING_PREFIX}{id}");
+    let repair={let conn=db.lock().map_err(|_|"database lock poisoned")?;
+        let repair=config_update_pending(&conn,id)?;
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?1,'pending')",[&marker])
+            .map_err(|_|"Cannot safely begin connection credential update".to_string())?;repair};
+    let value=update(repair)?;
+    {let conn=db.lock().map_err(|_|"database lock poisoned")?;
+        conn.execute("DELETE FROM settings WHERE key=?1",[&marker])
+            .map_err(|_|"Connection update is saved but consistency could not be confirmed; save it again".to_string())?;}
+    Ok(value)
+}
+
 /// 凭据种类
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CredKind {
@@ -201,6 +239,69 @@ pub fn store_available() -> bool {
     #[cfg(feature = "web")]
     {
         crate::vault::available()
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use std::sync::{Arc,Mutex,mpsc};
+    use std::time::Duration;
+
+    fn memory_db()->crate::DbPool {
+        let conn=rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE targets(id TEXT PRIMARY KEY,host TEXT); INSERT INTO targets VALUES('server','old-target');").unwrap();
+        Arc::new(Mutex::new(conn))
+    }
+
+    #[test]
+    fn snapshot_reader_cannot_observe_new_credentials_with_old_target() {
+        let db=memory_db();let secret=Arc::new(Mutex::new("old-secret".to_string()));
+        let (changed_tx,changed_rx)=mpsc::channel();let (release_tx,release_rx)=mpsc::channel();
+        let writer_db=db.clone();let writer_secret=secret.clone();
+        let writer=std::thread::spawn(move||update_config_snapshot(&writer_db,"server",|repair| {
+            assert!(!repair);*writer_secret.lock().unwrap()="new-secret".into();
+            changed_tx.send(()).unwrap();release_rx.recv().unwrap();
+            writer_db.lock().unwrap().execute("UPDATE targets SET host='new-target' WHERE id='server'",[]).map_err(|e|e.to_string())?;
+            Ok(())
+        }));
+        changed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let reader_db=db.clone();let reader_secret=secret.clone();
+        let (enter_tx,enter_rx)=mpsc::channel();let (snapshot_tx,snapshot_rx)=mpsc::channel();
+        let reader=std::thread::spawn(move|| {
+            enter_tx.send(()).unwrap();let _snapshot=config_snapshot_lock().unwrap();
+            let conn=reader_db.lock().unwrap();require_config_consistent(&conn,"server").unwrap();
+            let host:String=conn.query_row("SELECT host FROM targets WHERE id='server'",[],|r|r.get(0)).unwrap();
+            let secret=reader_secret.lock().unwrap().clone();snapshot_tx.send((host,secret)).unwrap();
+        });
+        enter_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(snapshot_rx.recv_timeout(Duration::from_millis(100)).is_err());
+        release_tx.send(()).unwrap();writer.join().unwrap().unwrap();
+        assert_eq!(snapshot_rx.recv_timeout(Duration::from_secs(2)).unwrap(),("new-target".into(),"new-secret".into()));reader.join().unwrap();
+    }
+
+    #[test]
+    fn failed_metadata_update_stays_blocked_after_reopen_until_explicit_repair() {
+        let path=std::env::temp_dir().join(format!("leepanel-config-snapshot-{}.db",uuid::Uuid::new_v4()));
+        let conn=rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE targets(id TEXT PRIMARY KEY,host TEXT); INSERT INTO targets VALUES('server','old-target'); CREATE TRIGGER fail_metadata BEFORE UPDATE ON targets BEGIN SELECT RAISE(ABORT,'fixture metadata failure'); END;").unwrap();
+        let db=Arc::new(Mutex::new(conn));let secret=Mutex::new("old-secret".to_string());
+        let result=update_config_snapshot(&db,"server",|repair| {
+            assert!(!repair);*secret.lock().unwrap()="new-secret".into();
+            db.lock().unwrap().execute("UPDATE targets SET host='new-target' WHERE id='server'",[]).map_err(|e|e.to_string())?;Ok(())
+        });
+        assert!(result.is_err());assert_eq!(*secret.lock().unwrap(),"new-secret");
+        assert!(require_config_consistent(&db.lock().unwrap(),"server").is_err());drop(db);
+        let reopened=Arc::new(Mutex::new(rusqlite::Connection::open(&path).unwrap()));
+        assert!(require_config_consistent(&reopened.lock().unwrap(),"server").is_err());
+        // A failed repair attempt cannot clear the persisted safety marker.
+        assert!(update_config_snapshot(&reopened,"server",|repair|->Result<(),String>{assert!(repair);Err("explicit credential replacement required".into())}).is_err());
+        assert!(require_config_consistent(&reopened.lock().unwrap(),"server").is_err());
+        update_config_snapshot(&reopened,"server",|repair| {
+            assert!(repair);*secret.lock().unwrap()="confirmed-secret".into();
+            let conn=reopened.lock().unwrap();conn.execute_batch("DROP TRIGGER fail_metadata; UPDATE targets SET host='confirmed-target' WHERE id='server';").map_err(|e|e.to_string())?;Ok(())
+        }).unwrap();
+        require_config_consistent(&reopened.lock().unwrap(),"server").unwrap();drop(reopened);std::fs::remove_file(path).unwrap();
     }
 }
 

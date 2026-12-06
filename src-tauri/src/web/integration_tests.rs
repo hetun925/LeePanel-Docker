@@ -13,17 +13,18 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use russh::server::{Auth as SshAuth, Handler as ServerHandler, Msg, Session as ServerSession};
 use russh::{Channel, ChannelId, CryptoVec, Pty};
+use russh_sftp::protocol::{FileAttributes, Handle as SftpHandle, OpenFlags, Status as SftpStatus, StatusCode};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::config::{ConfigManager, Connection};
 use crate::db::KnownHostsManager;
@@ -39,7 +40,14 @@ struct FixtureMetrics {
     shell_count: AtomicUsize,
     run_once_count: AtomicUsize,
     restart_count: AtomicUsize,
+    uptime_count: AtomicUsize,
+    pause_next_auth: AtomicBool,
+    auth_paused: Notify,
+    resume_auth: Notify,
+    // -2: normal fixture, -1: omit SSH exit-status, >=0: force that status.
+    docker_exit_override: AtomicI32,
     next_shell_pid: AtomicUsize,
+    sftp_files: StdMutex<HashMap<String, Vec<u8>>>,
 }
 
 impl FixtureMetrics {
@@ -50,7 +58,13 @@ impl FixtureMetrics {
             shell_count: AtomicUsize::new(0),
             run_once_count: AtomicUsize::new(0),
             restart_count: AtomicUsize::new(0),
+            uptime_count: AtomicUsize::new(0),
+            pause_next_auth: AtomicBool::new(false),
+            auth_paused: Notify::new(),
+            resume_auth: Notify::new(),
+            docker_exit_override: AtomicI32::new(-2),
             next_shell_pid: AtomicUsize::new(1000),
+            sftp_files: StdMutex::new(HashMap::new()),
         }
     }
 }
@@ -62,6 +76,54 @@ struct FixtureSshHandler {
     shell_pid: usize,
     env_vars: HashMap<String, String>,
     line_buf: String,
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    sftp_channels: std::collections::HashSet<ChannelId>,
+}
+
+/// In-memory backing store, but actual SFTP packets over the loopback SSH2
+/// connection. APPEND deliberately ignores the client's offset as a real
+/// server does, so this fixture detects regressions to append-based retries.
+struct FixtureSftpHandler {
+    metrics: Arc<FixtureMetrics>,
+    handles: HashMap<String, (String, bool)>,
+}
+
+fn sftp_ok(id: u32) -> SftpStatus {
+    SftpStatus { id, status_code: StatusCode::Ok, error_message: String::new(), language_tag: "en".into() }
+}
+
+impl russh_sftp::server::Handler for FixtureSftpHandler {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error { StatusCode::OpUnsupported }
+
+    async fn open(&mut self, id: u32, filename: String, flags: OpenFlags, _attrs: FileAttributes) -> Result<SftpHandle, Self::Error> {
+        let mut files = self.metrics.sftp_files.lock().unwrap();
+        if !files.contains_key(&filename) && !flags.contains(OpenFlags::CREATE) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let data = files.entry(filename.clone()).or_default();
+        if flags.contains(OpenFlags::TRUNCATE) { data.clear(); }
+        let handle = uuid::Uuid::new_v4().to_string();
+        self.handles.insert(handle.clone(), (filename, flags.contains(OpenFlags::APPEND)));
+        Ok(SftpHandle { id, handle })
+    }
+
+    async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<SftpStatus, Self::Error> {
+        let (filename, append) = self.handles.get(&handle).ok_or(StatusCode::Failure)?;
+        let mut files = self.metrics.sftp_files.lock().unwrap();
+        let file = files.get_mut(filename).ok_or(StatusCode::NoSuchFile)?;
+        let start = if *append { file.len() } else { usize::try_from(offset).map_err(|_| StatusCode::Failure)? };
+        let end = start.checked_add(data.len()).filter(|end| *end <= 1024 * 1024).ok_or(StatusCode::Failure)?;
+        if file.len() < end { file.resize(end, 0); }
+        file[start..end].copy_from_slice(&data);
+        Ok(sftp_ok(id))
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<SftpStatus, Self::Error> {
+        self.handles.remove(&handle).ok_or(StatusCode::Failure)?;
+        Ok(sftp_ok(id))
+    }
 }
 
 #[async_trait]
@@ -71,6 +133,11 @@ impl ServerHandler for FixtureSshHandler {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<SshAuth, Self::Error> {
         if user == self.expected_user && password == self.expected_password {
             self.metrics.auth_count.fetch_add(1, Ordering::SeqCst);
+            if self.metrics.pause_next_auth.swap(false, Ordering::SeqCst) {
+                self.metrics.auth_paused.notify_one();
+                tokio::time::timeout(Duration::from_secs(10), self.metrics.resume_auth.notified())
+                    .await.expect("fixture SSH authentication must be resumed");
+            }
             Ok(SshAuth::Accept)
         } else {
             Ok(SshAuth::Reject {
@@ -81,10 +148,28 @@ impl ServerHandler for FixtureSshHandler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         _session: &mut ServerSession,
     ) -> Result<bool, Self::Error> {
+        self.channels.insert(channel.id(), channel);
         Ok(true)
+    }
+
+    async fn subsystem_request(&mut self, channel: ChannelId, name: &str, session: &mut ServerSession) -> Result<(), Self::Error> {
+        if name == "sftp" {
+            if let Some(stream) = self.channels.remove(&channel) {
+                self.sftp_channels.insert(channel);
+                session.channel_success(channel);
+                russh_sftp::server::run(stream.into_stream(), FixtureSftpHandler {
+                    metrics: self.metrics.clone(), handles: HashMap::new(),
+                }).await;
+            } else {
+                session.channel_failure(channel);
+            }
+        } else {
+            session.channel_failure(channel);
+        }
+        Ok(())
     }
 
     async fn pty_request(
@@ -108,6 +193,7 @@ impl ServerHandler for FixtureSshHandler {
         channel: ChannelId,
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         self.metrics.shell_count.fetch_add(1, Ordering::SeqCst);
         self.shell_pid = self.metrics.next_shell_pid.fetch_add(1, Ordering::SeqCst) + 1;
         session.channel_success(channel);
@@ -122,6 +208,7 @@ impl ServerHandler for FixtureSshHandler {
         data: &[u8],
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        if self.sftp_channels.contains(&channel) { return Ok(()); }
         let text = String::from_utf8_lossy(data);
         for ch in text.chars() {
             if ch == '\r' || ch == '\n' {
@@ -191,8 +278,29 @@ impl ServerHandler for FixtureSshHandler {
         data: &[u8],
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         let cmd = String::from_utf8_lossy(data).trim().to_string();
         session.channel_success(channel);
+
+        let forced_docker_exit = self.metrics.docker_exit_override.load(Ordering::SeqCst);
+        if forced_docker_exit >= -1 && cmd.starts_with("docker ") {
+            // Supply syntactically valid partial list output even on failure:
+            // callers must check the SSH result rather than assume data = success.
+            let partial = if cmd.starts_with("docker ps ") {
+                "abc123|||web|||nginx:1|||Up|||running|||80/tcp|||2026-12-05\n"
+            } else if cmd.starts_with("docker images ") {
+                "abc123|||nginx|||1|||10MB|||2026-12-05\n"
+            } else {
+                "partial Docker output\n"
+            };
+            session.data(channel, CryptoVec::from(partial.as_bytes().to_vec()));
+            if forced_docker_exit >= 0 {
+                session.exit_status_request(channel, forced_docker_exit as u32);
+            }
+            session.eof(channel);
+            session.close(channel);
+            return Ok(());
+        }
 
         let (stdout, stderr, exit_code): (String, String, u32) =
             if cmd.starts_with("uptime; free -m; df -h") {
@@ -203,6 +311,7 @@ impl ServerHandler for FixtureSshHandler {
                     0,
                 )
             } else if cmd == "uptime" {
+                self.metrics.uptime_count.fetch_add(1, Ordering::SeqCst);
                 // Produce > 40 KiB UTF-8 stdout + stderr + secret to test separate
                 // budgets, truncation flags, and redaction end-to-end.
                 let mut big = String::from("up 42 days\npassword=EXEC_SECRET_999\n");
@@ -303,6 +412,8 @@ async fn start_fixture_ssh_server() -> FixtureSshServer {
                 shell_pid: 0,
                 env_vars: HashMap::new(),
                 line_buf: String::new(),
+                channels: HashMap::new(),
+                sftp_channels: std::collections::HashSet::new(),
             };
             tokio::spawn(async move {
                 let _ = russh::server::run_stream(cfg, stream, handler).await;
@@ -359,6 +470,7 @@ async fn start_web_server(static_dir: PathBuf) -> RunningWebServer {
         app,
         data_dir: data_dir.clone(),
     };
+    super::ops::init(&ctx).unwrap();
     let web_sessions = Arc::new(WebSessionRegistry::new());
     let state = Arc::new(AppState {
         ctx,
@@ -488,6 +600,20 @@ async fn login_web(addr: SocketAddr, password: &str) -> (String, String) {
     (cookie, csrf)
 }
 
+async fn upload_binary_chunk(addr: SocketAddr, cookie: &str, csrf: &str, sid: &str, offset: u64, bytes: &[u8]) -> u16 {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST /api/transfer/upload?sessionId={}&remotePath=%2Fupload.bin&offset={} HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nX-CSRF-Token: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        sid, offset, addr, cookie, csrf, bytes.len(),
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(bytes).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), stream.read_to_end(&mut response)).await.unwrap().unwrap();
+    let response = String::from_utf8_lossy(&response);
+    response.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
 async fn invoke_web(
     addr: SocketAddr,
     cookie: &str,
@@ -509,6 +635,105 @@ async fn invoke_web(
 }
 
 #[tokio::test]
+async fn ops_admin_http_requires_session_csrf_origin_and_unique_fields() {
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    let body = r#"{"command":"ops_set_enabled","args":{"enabled":true}}"#;
+    assert_eq!(http_request(web.addr, "POST", "/api/invoke", &[], Some(body)).await.status, 401);
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+    assert_eq!(http_request(web.addr, "POST", "/api/invoke", &[("Cookie", &cookie)], Some(body)).await.status, 403);
+    assert_eq!(http_request(web.addr, "POST", "/api/invoke", &[("Cookie", &cookie), ("X-CSRF-Token", &csrf), ("Origin", "https://untrusted.invalid")], Some(body)).await.status, 403);
+    for invalid in [
+        r#"{"command":"ops_overview","command":"ops_set_enabled","args":{"enabled":true}}"#,
+        r#"{"command":"ops_set_enabled","args":{"enabled":false,"enabled":true}}"#,
+        r#"{"command":"ops_set_enabled","args":{"enabled":true},"extra":true}"#,
+    ] {
+        let response = http_request(web.addr, "POST", "/api/invoke", &[("Cookie", &cookie), ("X-CSRF-Token", &csrf)], Some(invalid)).await;
+        assert_eq!(response.status, 400, "Ambiguous input must fail before dispatch");
+    }
+    let (_, overview) = invoke_web(web.addr, &cookie, &csrf, "ops_overview", json!({})).await;
+    assert_eq!(overview["data"]["enabled"], false);
+    let (status, enabled) = invoke_web(web.addr, &cookie, &csrf, "ops_set_enabled", json!({"enabled":true})).await;
+    assert_eq!(status, 200);
+    assert_eq!(enabled["data"]["enabled"], true);
+    web._task.abort();
+}
+
+#[tokio::test]
+async fn ops_transport_requires_exact_port_and_pinned_key_before_authentication() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    let id = format!("ops-pins-{}", uuid::Uuid::new_v4());
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        let connection: Connection = serde_json::from_value(json!({
+            "id":id,"name":"Pinned fixture","host":"127.0.0.1","port":ssh.port,
+            "username":ssh.username,"auth_type":"password"
+        })).unwrap();
+        ConfigManager::save(&conn, &connection).unwrap();
+        // Legacy host-only records and another port cannot authorize this endpoint.
+        KnownHostsManager::insert(&conn, "127.0.0.1", &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+        KnownHostsManager::insert(&conn, "[127.0.0.1]:22", &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    crate::credentials::store_set(&id, crate::credentials::CredKind::Password, &ssh.password).unwrap();
+    assert!(mcp::ops_identity(&web.state.ctx, &id).is_err());
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type, "incorrect-pinned-fingerprint", "", 1).unwrap();
+    }
+    let wrong_identity = mcp::ops_identity(&web.state.ctx, &id).unwrap();
+    assert!(mcp::ops_remote_exec_bound(&web.state.ctx, &id, "uptime", 5, &wrong_identity).await.is_err());
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 0);
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    // A changed trust record also invalidates the previously captured identity.
+    assert!(mcp::ops_remote_exec_bound(&web.state.ctx, &id, "uptime", 5, &wrong_identity).await.is_err());
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 0);
+    let identity = mcp::ops_identity(&web.state.ctx, &id).unwrap();
+    let (_, _, code) = mcp::ops_remote_exec_bound(&web.state.ctx, &id, "uptime", 5, &identity).await.unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(ssh.metrics.auth_count.load(Ordering::SeqCst), 1);
+    web._task.abort();
+    ssh._task.abort();
+}
+
+#[tokio::test]
+async fn binary_http_sftp_upload_retry_preserves_offset_and_session_ownership() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+    let (other_cookie, other_csrf) = login_web(web.addr, &web.admin_password).await;
+    let (status, connection) = invoke_web(web.addr, &cookie, &csrf, "ssh_connect", json!({
+        "config": { "host": "127.0.0.1", "port": ssh.port, "username": ssh.username,
+            "password": ssh.password, "authMode": "direct_root", "cols": 80, "rows": 24 }
+    })).await;
+    assert_eq!(status, 200, "{connection}");
+    let sid = connection["data"].as_str().unwrap();
+    let first = [0, 255, 128, 1];
+    let second = [3, 0, 254, 127];
+    let tail = [9, 8, 7];
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 0, &first).await, 200);
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 4, &second).await, 200);
+    // A lost HTTP response makes the client repeat this exact chunk. The
+    // actual SFTP server must observe offset=4 and overwrite, not append.
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 4, &second).await, 200);
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 8, &tail).await, 200);
+    let expected = [first.as_slice(), second.as_slice(), tail.as_slice()].concat();
+    assert_eq!(ssh.metrics.sftp_files.lock().unwrap().get("/upload.bin").unwrap(), &expected);
+    assert_eq!(upload_binary_chunk(web.addr, &other_cookie, &other_csrf, sid, 0, b"wrong owner").await, 403);
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, "invalid-csrf", sid, 0, b"bad csrf").await, 403);
+    assert_eq!(ssh.metrics.sftp_files.lock().unwrap().get("/upload.bin").unwrap(), &expected);
+    let _ = invoke_web(web.addr, &cookie, &csrf, "ssh_disconnect", json!({"sessionId": sid})).await;
+    web._task.abort();
+    ssh._task.abort();
+}
+
+#[tokio::test]
 async fn real_ssh_session_recovery_and_isolation_e2e() {
     let ssh = start_fixture_ssh_server().await;
     let web = start_web_server(PathBuf::from("nonexistent")).await;
@@ -518,7 +743,7 @@ async fn real_ssh_session_recovery_and_isolation_e2e() {
         let conn = web.state.ctx.db.lock().unwrap();
         KnownHostsManager::insert(
             &conn,
-            "127.0.0.1",
+            &KnownHostsManager::endpoint("127.0.0.1", ssh.port),
             &ssh.host_key_type,
             &ssh.host_key_fingerprint,
             &ssh.host_key_blob,
@@ -730,7 +955,7 @@ async fn real_ssh_mcp_seven_tools_approval_truncation_redaction_e2e() {
         let conn = web.state.ctx.db.lock().unwrap();
         KnownHostsManager::insert(
             &conn,
-            "127.0.0.1",
+            &KnownHostsManager::endpoint("127.0.0.1", ssh.port),
             &ssh.host_key_type,
             &ssh.host_key_fingerprint,
             &ssh.host_key_blob,
@@ -1012,6 +1237,44 @@ async fn real_ssh_mcp_seven_tools_approval_truncation_redaction_e2e() {
     assert!(!det_resp.to_string().contains("EXEC_SECRET_999"));
     assert!(!det_resp.to_string().contains("MCP_STDERR_SECRET_123"));
 
+    // Tightening approval policy while SSH authentication is in flight must
+    // stop the previously unapproved request before any remote exec occurs.
+    for (policy, require_approval) in [("read-only", true), ("approval-required", false)] {
+        let mut grant = json!({
+            "authorizations": [{
+                "tokenId": token_id, "serverId": "srv-mcp", "serverName": "McpFixture",
+                "host": "127.0.0.1", "username": ssh.username, "tools": ["ssh_exec"],
+                "commandPolicy": "read-only", "requireApproval": false, "expiresAt": null
+            }]
+        });
+        let (granted, _) = invoke_web(web.addr, &cookie, &csrf, "ai_terminal_authorizations_set", grant.clone()).await;
+        assert_eq!(granted, 200);
+        let exec_count = ssh.metrics.uptime_count.load(Ordering::SeqCst);
+        ssh.metrics.pause_next_auth.store(true, Ordering::SeqCst);
+        let in_flight = tokio::spawn(call_mcp(20, "ssh_exec", json!({ "serverId": "srv-mcp", "command": "uptime" })));
+        tokio::time::timeout(Duration::from_secs(5), ssh.metrics.auth_paused.notified())
+            .await.expect("MCP request must reach paused SSH authentication");
+
+        grant["authorizations"][0]["commandPolicy"] = json!(policy);
+        grant["authorizations"][0]["requireApproval"] = json!(require_approval);
+        let (updated, _) = invoke_web(web.addr, &cookie, &csrf, "ai_terminal_authorizations_set", grant).await;
+        assert_eq!(updated, 200);
+        ssh.metrics.resume_auth.notify_one();
+
+        let (status, response) = tokio::time::timeout(Duration::from_secs(5), in_flight)
+            .await.expect("MCP request must finish after SSH resumes").unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(response["result"]["isError"], json!(true));
+        assert!(response["result"]["content"][0]["text"].as_str().unwrap().contains("requires human approval"));
+        assert_eq!(ssh.metrics.uptime_count.load(Ordering::SeqCst), exec_count,
+            "a grant tightened during authentication must prevent remote command dispatch");
+
+        let (_, retry) = call_mcp(21, "ssh_exec", json!({ "serverId": "srv-mcp", "command": "uptime" })).await;
+        let pending: Value = serde_json::from_str(retry["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(pending["status"], json!("pending_approval"));
+        assert_eq!(ssh.metrics.uptime_count.load(Ordering::SeqCst), exec_count);
+    }
+
     // Revoke token -> subsequent MCP call must return 401.
     let (s_rev, _) = invoke_web(
         web.addr,
@@ -1048,7 +1311,7 @@ async fn real_chrome_browser_reload_ssh_and_ai_terminal_e2e() {
         let conn = web.state.ctx.db.lock().unwrap();
         KnownHostsManager::insert(
             &conn,
-            "127.0.0.1",
+            &KnownHostsManager::endpoint("127.0.0.1", ssh.port),
             &ssh.host_key_type,
             &ssh.host_key_fingerprint,
             &ssh.host_key_blob,
@@ -1165,4 +1428,60 @@ async fn real_chrome_browser_reload_ssh_and_ai_terminal_e2e() {
         1,
         "browser reload must never re-execute the prior command"
     );
+}
+
+#[tokio::test]
+async fn real_ssh_docker_rejects_missing_status_and_failed_partial_output() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, &KnownHostsManager::endpoint("127.0.0.1", ssh.port), &ssh.host_key_type,
+            &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+    let (status, connected) = invoke_web(web.addr, &cookie, &csrf, "ssh_connect", json!({
+        "config": { "configId": "srv-docker-status", "name": "Docker fixture",
+            "host": "127.0.0.1", "port": ssh.port, "username": ssh.username,
+            "password": ssh.password, "cols": 80, "rows": 24, "authMode": "direct_root" }
+    })).await;
+    assert_eq!(status, 200, "{connected}");
+    let sid = connected["data"].as_str().unwrap();
+    let calls = [
+        ("server_docker_container_list", json!({})),
+        ("server_docker_image_list", json!({})),
+        ("server_docker_container_action", json!({"containerId":"web", "action":"restart"})),
+        ("server_docker_container_remove", json!({"containerId":"web", "force":false})),
+        ("server_docker_container_logs", json!({"containerId":"web", "lines":10})),
+        ("server_docker_image_remove", json!({"imageId":"nginx:1"})),
+        ("server_docker_container_commit", json!({"containerId":"web", "imageName":"app:1",
+            "message":"", "mode":"direct", "exportCmd":"", "exportExpose":""})),
+        ("server_docker_image_pull", json!({"imageName":"nginx:1"})),
+        ("server_docker_image_load", json!({"filePath":"/tmp/fixture.tar"})),
+        ("server_docker_image_run", json!({"imageName":"nginx:1", "runArgs":"-d"})),
+    ];
+    for forced in [-1, 7, 0] {
+        ssh.metrics.docker_exit_override.store(forced, Ordering::SeqCst);
+        for (command, original_args) in &calls {
+            let mut args = original_args.clone();
+            args["sessionId"] = json!(sid);
+            let (status, result) = invoke_web(web.addr, &cookie, &csrf, command, args).await;
+            if forced == 0 {
+                assert_eq!(status, 200, "{command}: {result}");
+            } else {
+                assert_eq!(status, 400, "{command} must reject exit {forced}: {result}");
+                let error = result["error"].as_str().unwrap();
+                assert!(error.contains(if forced < 0 { "outcome is unknown" } else { "exit 7" }), "{command}: {error}");
+            }
+        }
+        for command in ["server_docker_container_batch_action", "server_docker_container_batch_remove"] {
+            let (status, result) = invoke_web(web.addr, &cookie, &csrf, command,
+                json!({"sessionId":sid, "containerIds":["web"], "action":"restart", "force":false})).await;
+            assert_eq!(status, 200, "{command}: {result}");
+            assert_eq!(result["data"][0]["ok"], json!(forced == 0), "{command}: {result}");
+        }
+    }
+    invoke_web(web.addr, &cookie, &csrf, "ssh_disconnect", json!({"sessionId":sid})).await;
+    ssh._task.abort();
+    web._task.abort();
 }

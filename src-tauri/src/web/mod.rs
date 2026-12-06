@@ -28,6 +28,8 @@ mod dispatch;
 mod integration_tests;
 pub mod keys;
 pub(crate) mod mcp;
+pub(crate) mod ops;
+pub(crate) mod ops_adapter;
 pub mod sessions;
 mod transfer;
 mod ws;
@@ -214,6 +216,7 @@ async fn run_async() -> Result<(), String> {
         data_dir: data_dir.clone(),
     };
 
+    ops::init(&ctx)?;
     let public_origin = public_origin();
     let cookie_secure = env_bool("LEEPANEL_COOKIE_SECURE").unwrap_or_else(|| {
         public_origin

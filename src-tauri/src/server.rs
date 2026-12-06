@@ -415,6 +415,7 @@ pub async fn get_service_info(
     _session_id: &str,
     service: &str,
 ) -> Result<ServiceInfo, String> {
+    crate::permissions::validate_service_name(service)?;
     // ponytail: single SSH round-trip combining status + version + config detection (was 2-3 calls)
     let cmd = match service {
         "nginx" => format!(r#"
@@ -3561,14 +3562,14 @@ fn parse_ufw_output(stdout: &str) -> Result<FirewallInfo, String> {
 }
 
 fn parse_firewalld_output(stdout: &str) -> Result<FirewallInfo, String> {
-    let enabled = stdout.contains("running");
+    let enabled = stdout.lines().any(|line| line.trim() == "running");
     let mut rules = Vec::new();
     let mut id_counter = 0;
 
     for line in stdout.lines() {
         let line = line.trim();
         if line.is_empty() || line == "running" || line == "not running" || line == "---" || line.starts_with("FW_TYPE=") { continue; }
-        for entry in line.split_whitespace() {
+        if !line.starts_with("rule") { for entry in line.split_whitespace() {
             if entry.contains('/') {
                 let (port, protocol) = entry.split_once('/').unwrap_or((entry, "tcp"));
                 id_counter += 1;
@@ -3578,7 +3579,7 @@ fn parse_firewalld_output(stdout: &str) -> Result<FirewallInfo, String> {
                     source: "Anywhere".to_string(), raw: entry.to_string(),
                 });
             }
-        }
+        } }
         if line.starts_with("rule") {
             id_counter += 1;
             rules.push(FirewallRule {
@@ -3593,7 +3594,7 @@ fn parse_firewalld_output(stdout: &str) -> Result<FirewallInfo, String> {
 }
 
 fn parse_iptables_output(stdout: &str) -> Result<FirewallInfo, String> {
-    let enabled = !stdout.contains("command not found") && !stdout.is_empty();
+    let enabled = stdout.lines().any(|line| line.trim_start().starts_with("Chain "));
     let mut rules = Vec::new();
     let mut id_counter = 0;
     let mut current_chain = String::new();
@@ -3715,19 +3716,17 @@ pub async fn add_firewall_rule(
     };
 
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 15).await?;
-    // ponytail: ufw/firewalld may return non-zero exit on warnings; check for actual error text
     let combined = format!("{} {}", stdout, stderr);
-    let has_real_error = combined.contains("ERROR") || combined.contains("denied")
-        || combined.contains("failed") || combined.contains("iptables: ");
-    if code != 0 && has_real_error {
-        return Err(format!("Failed: {}", combined.trim()));
+    if code != 0 {
+        return Err(format!("Firewall command failed (exit {}): {}", code, combined.trim()));
     }
 
     // Reload if firewalld
     if stdout.contains("HAS_FIREWALLD") || cmd.starts_with("firewall-cmd") {
-        let _ = crate::ssh::session_exec_with_output(session, "firewall-cmd --reload", 15).await;
+        let (out, err, code) = crate::ssh::session_exec_with_output(session, "firewall-cmd --reload", 15).await?;
+        if code != 0 { return Err(format!("Permanent rule changed, but reload failed (exit {}): {} {}", code, out, err)); }
     }
-
+    _cache.invalidate(_session_id, &["firewall"]);
     Ok(format!("Added rule: {}/{} ({})", port, protocol, action))
 }
 
@@ -3786,17 +3785,16 @@ pub async fn remove_firewall_rule(
 
     let (stdout_out, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 15).await?;
     let combined = format!("{} {}", stdout_out, stderr);
-    let has_real_error = combined.contains("ERROR") || combined.contains("denied")
-        || combined.contains("failed") || combined.contains("iptables: ");
-    if code != 0 && has_real_error {
-        return Err(format!("Failed: {}", combined.trim()));
+    if code != 0 {
+        return Err(format!("Firewall command failed (exit {}): {}", code, combined.trim()));
     }
 
     // Reload if firewalld
     if cmd.starts_with("firewall-cmd") {
-        let _ = crate::ssh::session_exec_with_output(session, "firewall-cmd --reload", 15).await;
+        let (out, err, code) = crate::ssh::session_exec_with_output(session, "firewall-cmd --reload", 15).await?;
+        if code != 0 { return Err(format!("Permanent rule changed, but reload failed (exit {}): {} {}", code, out, err)); }
     }
-
+    _cache.invalidate(_session_id, &["firewall"]);
     Ok(format!("Removed rule: {}/{} ({})", port, protocol, action))
 }
 
@@ -6760,36 +6758,7 @@ pub async fn get_site_logs(
     _session_id: &str,
     domain: &str,
 ) -> Result<Vec<SiteLogInfo>, String> {
-    let safe_domain = domain.replace('\'', "'\\''");
-    // ponytail: simple find+grep approach — scan all known log dirs for files containing domain name
-    let cmd = format!(r#"
-for dir in /var/log/nginx /www/wwwlogs; do
-  [ -d "$dir" ] || continue
-  find "$dir" -maxdepth 1 -type f -name "*{safe_domain}*" 2>/dev/null | while read -r f; do
-    SIZE=$(stat -c%s "$f" 2>/dev/null || echo 0)
-    case "$(basename "$f")" in
-      *error*) echo "LOG|$f|error|$SIZE" ;;
-      *)       echo "LOG|$f|access|$SIZE" ;;
-    esac
-  done
-done
-
-# Also extract log paths from nginx config (access_log / error_log directives)
-for dir in /etc/nginx/sites-enabled /etc/nginx/conf.d /www/server/panel/vhost/nginx /www/server/nginx/conf/vhost; do
-  [ -d "$dir" ] || continue
-  for conf in "$dir"/*; do
-    [ -f "$conf" ] || continue
-    grep -q '{safe_domain}' "$conf" 2>/dev/null || continue
-    sed -n 's/.*access_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
-      [ -f "$p" ] && echo "LOG|$p|access|$(stat -c%s "$p" 2>/dev/null || echo 0)"
-    done
-    sed -n 's/.*error_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
-      [ -f "$p" ] && echo "LOG|$p|error|$(stat -c%s "$p" 2>/dev/null || echo 0)"
-    done
-  done
-done
-echo "DONE"
-"#, safe_domain = safe_domain);
+    let cmd = site_log_list_command(domain)?;
 
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 15).await?;
     if code != 0 && !stdout.contains("DONE") {
@@ -6813,6 +6782,115 @@ echo "DONE"
     Ok(logs)
 }
 
+fn site_log_list_command(domain: &str) -> Result<String, String> {
+    crate::permissions::validate_domain(domain)?;
+    let safe_domain = docker_shell_arg(domain);
+    let pattern = docker_shell_arg(&format!("*{domain}*"));
+    // ponytail: simple find+grep approach — scan all known log dirs for files containing domain name
+    Ok(format!(r#"
+for dir in /var/log/nginx /www/wwwlogs; do
+  [ -d "$dir" ] || continue
+  find "$dir" -maxdepth 1 -type f -name {pattern} 2>/dev/null | while read -r f; do
+    SIZE=$(stat -c%s "$f" 2>/dev/null || echo 0)
+    case "$(basename "$f")" in
+      *error*) echo "LOG|$f|error|$SIZE" ;;
+      *)       echo "LOG|$f|access|$SIZE" ;;
+    esac
+  done
+done
+
+# Also extract log paths from nginx config (access_log / error_log directives)
+for dir in /etc/nginx/sites-enabled /etc/nginx/conf.d /www/server/panel/vhost/nginx /www/server/nginx/conf/vhost; do
+  [ -d "$dir" ] || continue
+  for conf in "$dir"/*; do
+    [ -f "$conf" ] || continue
+    grep -F -q -- {safe_domain} "$conf" 2>/dev/null || continue
+    sed -n 's/.*access_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
+      [ -f "$p" ] && echo "LOG|$p|access|$(stat -c%s "$p" 2>/dev/null || echo 0)"
+    done
+    sed -n 's/.*error_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
+      [ -f "$p" ] && echo "LOG|$p|error|$(stat -c%s "$p" 2>/dev/null || echo 0)"
+    done
+  done
+done
+echo "DONE"
+"#))
+}
+
+// Accept the minute precision datetime-local value sent by the Web UI, and the
+// previous API's space-separated timestamps. Only real Gregorian dates pass.
+fn normalize_site_log_date(value: Option<&str>, end_of_range: bool) -> Result<Option<String>, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else { return Ok(None) };
+    let invalid = || "Invalid site log date; expected YYYY-MM-DDTHH:mm[:ss]".to_string();
+    let bytes = value.as_bytes();
+    if !matches!(bytes.len(), 16 | 19)
+        || !bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            10 => matches!(*b, b'T' | b' '),
+            13 | 16 => *b == b':',
+            _ => b.is_ascii_digit(),
+        }) {
+        return Err(invalid());
+    }
+    // All components are ASCII digits of fixed width before slicing/parsing.
+    let component = |start: usize, end: usize| value[start..end].parse::<u32>().map_err(|_| invalid());
+    let year = component(0, 4)?;
+    let month = component(5, 7)?;
+    let day = component(8, 10)?;
+    let hour = component(11, 13)?;
+    let minute = component(14, 16)?;
+    let second = if bytes.len() == 19 { component(17, 19)? } else if end_of_range { 59 } else { 0 };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if year == 0 || day == 0 || day > days || hour > 23 || minute > 59 || second > 59 {
+        return Err(invalid());
+    }
+    Ok(Some(format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")))
+}
+
+pub(crate) fn normalize_site_log_date_range(
+    date_from: Option<&str>, date_to: Option<&str>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let from = normalize_site_log_date(date_from, false)?;
+    let to = normalize_site_log_date(date_to, true)?;
+    if matches!((&from, &to), (Some(from), Some(to)) if from > to) {
+        return Err("Invalid site log date range; start is after end".into());
+    }
+    Ok((from, to))
+}
+
+fn site_log_read_command(
+    log_path: &str, lines: usize, date_from: Option<&str>, date_to: Option<&str>,
+) -> Result<String, String> {
+    let (from, to) = normalize_site_log_date_range(date_from, date_to)?;
+    if log_path.is_empty() || log_path.len() > 4096 || log_path.chars().any(char::is_control) {
+        return Err("Invalid site log path".into());
+    }
+    let read_cmd = if log_path.to_ascii_lowercase().ends_with(".gz") { "gunzip -c" } else { "cat" };
+    let mut pipeline = format!("{} -- {} | tail -n {}", read_cmd, docker_shell_arg(log_path), lines.min(10000));
+    if from.is_some() || to.is_some() {
+        // Keep awk code constant; timestamps are separate literal argv values.
+        // POSIX match/substr/split also works with Debian/Ubuntu's default mawk.
+        let filter = r#"BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) mn[m[i]]=sprintf("%02d",i) }
+{ if(match($0,/\[[0-9][0-9]\/[A-Za-z][A-Za-z][A-Za-z]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+    split(substr($0,RSTART+1,RLENGTH-1),a,/[\/:]/);
+    d=sprintf("%s-%s-%02d %s:%s:%s",a[3],mn[a[2]],a[1],a[4],a[5],a[6]);
+    if((from=="" || d>=from) && (to=="" || d<=to)) print
+} }"#;
+        pipeline.push_str(&format!(" | awk -v from={} -v to={} {}",
+            docker_shell_arg(from.as_deref().unwrap_or("")),
+            docker_shell_arg(to.as_deref().unwrap_or("")), docker_shell_arg(filter)));
+    }
+    // Propagate read/decompression failures instead of a successful tail/awk exit.
+    Ok(format!("bash -o pipefail -c {}", docker_shell_arg(&pipeline)))
+}
+
 /// Read last N lines of a log file, optionally filtered by date range
 pub async fn read_site_log(
     session: &SshSession,
@@ -6823,39 +6901,75 @@ pub async fn read_site_log(
     date_from: Option<&str>,
     date_to: Option<&str>,
 ) -> Result<String, String> {
-    let safe_path = log_path.replace('\'', "'\\''");
-    
-    // Check if file is gzip compressed (ends with .gz)
-    let is_gzipped = log_path.to_lowercase().ends_with(".gz");
-    
-    // Choose the appropriate command based on compression
-    // Use gunzip -c as it's more universally available than zcat
-    let read_cmd = if is_gzipped {
-        "gunzip -c"  // Decompress and output to stdout
-    } else {
-        "cat"        // Regular file read
-    };
-    
-    let cmd = if date_from.is_some() || date_to.is_some() {
-        // Use awk to filter by date range.
-        // Converts nginx log date [DD/Mon/YYYY:HH:MM:SS +ZZZZ] → "YYYY-MM-DD HH:MM:SS"
-        // then does string comparison (works because YYYY-MM-DD HH:MM:SS sorts chronologically).
-        let from = date_from.unwrap_or("");
-        let to = date_to.unwrap_or("");
-        // Use [\\/] character class to match forward slash in awk regex
-        format!(
-            "{} '{}' | tail -n {} | awk 'BEGIN{{split(\"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec\",m,\" \");for(i=1;i<=12;i++)mn[m[i]]=sprintf(\"%02d\",i)}}{{if(match($0,/\\[([0-9]+)[\\/ ]([A-Za-z]+)[\\/ ]([0-9]+):([0-9:]+)/,a)){{d=sprintf(\"%s-%s-%s %s\",a[3],mn[a[2]],a[1],a[4]);if(\"{}\"==\"\"||d>=\"{}\"){{if(\"{}\"==\"\"||d<=\"{}\")print}}}}}}'",
-            read_cmd, safe_path, lines.min(10000), from, from, to, to
-        )
-    } else {
-        format!("{} '{}' | tail -n {}", read_cmd, safe_path, lines.min(10000))
-    };
+    let cmd = site_log_read_command(log_path, lines, date_from, date_to)?;
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
     if code != 0 {
         let err_msg = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
         return Err(format!("Failed to read log: {}", err_msg));
     }
     Ok(stdout)
+}
+
+#[cfg(test)]
+mod site_log_tests {
+    use super::*;
+
+    #[test]
+    fn date_bounds_validate_calendar_and_normalize_browser_values() {
+        assert_eq!(normalize_site_log_date_range(Some("2000-02-29T23:59"), Some("2000-02-29T23:59")).unwrap(),
+            (Some("2000-02-29 23:59:00".into()), Some("2000-02-29 23:59:59".into())));
+        assert_eq!(normalize_site_log_date_range(Some("2024-02-29 00:00:01"), Some("2024-03-01T00:00:00")).unwrap(),
+            (Some("2024-02-29 00:00:01".into()), Some("2024-03-01 00:00:00".into())));
+        assert_eq!(normalize_site_log_date_range(None, Some("")).unwrap(), (None, None));
+        for invalid in ["1900-02-29T00:00", "2023-02-29T00:00", "2024-04-31T00:00",
+            "0000-01-01T00:00", "2024-00-01T00:00", "2024-13-01T00:00", "2024-01-00T00:00",
+            "2024-01-01T24:00", "2024-01-01T00:60", "2024-01-01T00:00:60",
+            "2024-1-01T00:00", "2024-01-01", "２０２４-01-01T00:00"] {
+            assert!(normalize_site_log_date_range(Some(invalid), None).is_err(), "{invalid}");
+            assert!(normalize_site_log_date_range(None, Some(invalid)).is_err(), "{invalid}");
+        }
+        assert!(normalize_site_log_date_range(Some("2024-03-01T00:00"), Some("2024-02-29T23:59")).is_err());
+    }
+
+    #[test]
+    fn log_command_builders_reject_untrusted_date_and_domain_syntax() {
+        for invalid in ["2024-01-01T00:00';id;#", "2024-01-01T00:00\"", "2024-01-01T00:00\n",
+            "$(id)", "`id`", "2024-01-01T00:00\0", "2024-01-01T00:00\r"] {
+            assert!(site_log_read_command("/var/log/nginx/access.log", 100, Some(invalid), None).is_err());
+            assert!(site_log_read_command("/var/log/nginx/access.log", 100, None, Some(invalid)).is_err());
+        }
+        for invalid in ["$(id)", "`id`", "example.com\";id;#", "example.com'", "example.com\n", "*.example.com"] {
+            assert!(site_log_list_command(invalid).is_err(), "{invalid}");
+        }
+        assert!(site_log_list_command("example.com").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_filter_reads_literal_paths_and_includes_requested_minute() {
+        let directory = std::env::temp_dir().join(format!("leepanel-log-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        // The filename itself must remain literal through both shell layers.
+        let file = directory.join("access '$(printf INJECTED)'.log");
+        let lines = [
+            "before [29/Feb/2024:11:59:59 +0000]",
+            "first [29/Feb/2024:12:00:00 +0000]",
+            "last [29/Feb/2024:12:00:59 +0000]",
+            "after [29/Feb/2024:12:01:00 +0000]",
+        ];
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let command = site_log_read_command(file.to_str().unwrap(), 100,
+            Some("2024-02-29T12:00"), Some("2024-02-29T12:00")).unwrap();
+        let output = std::process::Command::new("bash").arg("-c").arg(command).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty(), "path must not execute shell substitutions");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("{}\n{}\n", lines[1], lines[2]));
+        std::fs::remove_file(&file).unwrap();
+        let missing = site_log_read_command(file.to_str().unwrap(), 100, None, None).unwrap();
+        let output = std::process::Command::new("bash").arg("-c").arg(missing).output().unwrap();
+        assert!(!output.status.success(), "missing input must not be reported as a successful empty log");
+        std::fs::remove_dir(&directory).unwrap();
+    }
 }
 
 // ===== Docker Management =====
@@ -6963,6 +7077,7 @@ async fn docker_stream_exec(
     let (mut channel, _) = crate::ssh::session_exec_channel(session, cmd).await?;
 
     let mut full_output = String::new();
+    let mut truncated = false;
     let mut exit_code: i32 = -1;
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
 
@@ -6972,7 +7087,7 @@ async fn docker_stream_exec(
                 match msg {
                     Some(russh::ChannelMsg::Data { data }) => {
                         let text = String::from_utf8_lossy(&data);
-                        full_output.push_str(&text);
+                        crate::ssh::append_bounded_output(&mut full_output, &data, crate::ssh::MAX_EXEC_STREAM_BYTES, &mut truncated);
                         for line in text.lines() {
                             if !line.trim().is_empty() {
                                 let _ = app_handle.emit("docker-action-progress", serde_json::json!({
@@ -6986,7 +7101,7 @@ async fn docker_stream_exec(
                     Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
                         if ext == 1 {
                             let text = String::from_utf8_lossy(&data);
-                            full_output.push_str(&text);
+                            crate::ssh::append_bounded_output(&mut full_output, &data, crate::ssh::MAX_EXEC_STREAM_BYTES, &mut truncated);
                             for line in text.lines() {
                                 if !line.trim().is_empty() {
                                     let _ = app_handle.emit("docker-action-progress", serde_json::json!({
@@ -7001,24 +7116,22 @@ async fn docker_stream_exec(
                     Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
                         exit_code = exit_status as i32;
                     }
-                    Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => break,
+                    Some(russh::ChannelMsg::Eof) => {},
+                    Some(russh::ChannelMsg::Close) | None => break,
                     _ => {}
                 }
             }
             _ = tokio::time::sleep_until(deadline) => {
-                return Err(format!("Command timed out after {} seconds", timeout_secs));
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                return Err(format!("Command timed out after {} seconds; remote state is unknown and may have partially changed", timeout_secs));
             }
         }
     }
 
+    if truncated { full_output.push_str("\n[output truncated]\n"); }
     if exit_code != 0 {
-        // ponytail: russh may deliver ExitStatus after Eof/Close, so exit_code stays -1.
-        // Only treat as failure if we actually got a non-zero exit code.
-        if exit_code > 0 {
-            return Err(full_output);
-        }
+        return Err(docker_command_failure(exit_code, &full_output, ""));
     }
-
     Ok(full_output)
 }
 
@@ -7036,6 +7149,7 @@ async fn stream_ssh_command(
     let (mut channel, _) = crate::ssh::session_exec_channel(session, cmd).await?;
 
     let mut full_output = String::new();
+    let mut truncated = false;
     let mut exit_code: i32 = -1;
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
 
@@ -7045,7 +7159,7 @@ async fn stream_ssh_command(
                 match msg {
                     Some(russh::ChannelMsg::Data { data }) => {
                         let text = String::from_utf8_lossy(&data);
-                        full_output.push_str(&text);
+                        crate::ssh::append_bounded_output(&mut full_output, &data, crate::ssh::MAX_EXEC_STREAM_BYTES, &mut truncated);
                         for line in text.lines() {
                             if !line.trim().is_empty() {
                                 let _ = app_handle.emit(event_name, serde_json::json!({
@@ -7059,7 +7173,7 @@ async fn stream_ssh_command(
                     Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
                         if ext == 1 {
                             let text = String::from_utf8_lossy(&data);
-                            full_output.push_str(&text);
+                            crate::ssh::append_bounded_output(&mut full_output, &data, crate::ssh::MAX_EXEC_STREAM_BYTES, &mut truncated);
                             for line in text.lines() {
                                 if !line.trim().is_empty() {
                                     let _ = app_handle.emit(event_name, serde_json::json!({
@@ -7074,16 +7188,19 @@ async fn stream_ssh_command(
                     Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
                         exit_code = exit_status as i32;
                     }
-                    Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => break,
+                    Some(russh::ChannelMsg::Eof) => {},
+                    Some(russh::ChannelMsg::Close) | None => break,
                     _ => {}
                 }
             }
             _ = tokio::time::sleep_until(deadline) => {
-                return Err(format!("Command timed out after {} seconds", timeout_secs));
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                return Err(format!("Command timed out after {} seconds; remote state is unknown and may have partially changed", timeout_secs));
             }
         }
     }
 
+    if truncated { full_output.push_str("\n[output truncated]\n"); }
     Ok((full_output.trim().to_string(), exit_code))
 }
 
@@ -7186,6 +7303,16 @@ echo "Docker uninstalled successfully"
     Ok(output)
 }
 
+fn docker_command_failure(code: i32, stdout: &str, stderr: &str) -> String {
+    let outcome = if code < 0 {
+        "Docker exit status was not received; remote outcome is unknown and may have partially changed".to_string()
+    } else {
+        format!("Docker command failed (exit {}); any partial changes have not been rolled back", code)
+    };
+    let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    if detail.is_empty() { outcome } else { format!("{}: {}", outcome, detail) }
+}
+
 /// List Docker containers
 pub async fn docker_container_list(
     session: &SshSession,
@@ -7215,20 +7342,113 @@ pub async fn docker_container_list(
         }
     }
 
-    // ponytail: docker may return non-zero with warnings but still output valid data
-    // exit_code -1 means ExitStatus was not received (russh may deliver it after Eof/Close)
-    if containers.is_empty() && code > 0 {
-        let err = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("Command failed with exit code {}", code)
-        };
+    // Partial stdout is not proof of a successful Docker query.
+    if code != 0 {
+        let err = docker_command_failure(code, &stdout, &stderr);
         return Err(format!("Failed to list containers: {}", err));
     }
 
     Ok(containers)
+}
+
+/// Quote one literal argument; never interpret user-supplied text as shell syntax.
+fn docker_shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn docker_container_arg(value: &str) -> Result<String, String> {
+    crate::permissions::validate_container_name(value)?;
+    if value.contains(['/', ':', '@']) {
+        return Err("Invalid container name".to_string());
+    }
+    Ok(docker_shell_arg(value))
+}
+
+fn docker_image_arg(value: &str) -> Result<String, String> {
+    crate::permissions::validate_container_name(value)?;
+    Ok(docker_shell_arg(value))
+}
+
+/// Parse the existing human-facing argument field without invoking a shell.
+/// Quotes group words, backslashes escape a character, and all resulting words
+/// are quoted again. Expansion, redirection, pipes and command substitution are
+/// never executed, even when they occur inside a quoted value.
+fn docker_run_args(value: &str) -> Result<String, String> {
+    if value.len() > 8192 || value.chars().any(char::is_control) {
+        return Err("Invalid Docker arguments: too long or control characters".into());
+    }
+    let mut args = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut started = false;
+    for ch in value.chars() {
+        if escaped {
+            // POSIX double quotes preserve a backslash before ordinary
+            // characters (for example REGEX=\d+). No expansion occurs here.
+            if quote == Some('"') && !matches!(ch, '$' | '`' | '"' | '\\') {
+                word.push('\\');
+            }
+            word.push(ch);
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            started = true;
+        } else if let Some(q) = quote {
+            if ch == q { quote = None; } else { word.push(ch); }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            started = true;
+        } else if ch.is_whitespace() {
+            if started {
+                args.push(docker_shell_arg(&word));
+                word.clear();
+                started = false;
+            }
+        } else {
+            word.push(ch);
+            started = true;
+        }
+    }
+    if quote.is_some() || escaped {
+        return Err("Invalid Docker arguments: unclosed quote or escape".into());
+    }
+    if started { args.push(docker_shell_arg(&word)); }
+    if args.len() > 256 { return Err("Too many Docker arguments".into()); }
+    Ok(args.join(" "))
+}
+
+fn docker_commit_command(container: &str, image: &str, message: &str) -> Result<String, String> {
+    let container = docker_container_arg(container)?;
+    let image = docker_image_arg(image)?;
+    if message.len() > 4096 || message.contains('\0') {
+        return Err("Invalid commit message".into());
+    }
+    Ok(if message.is_empty() {
+        format!("docker commit {} {}", container, image)
+    } else {
+        format!("docker commit -m {} {} {}", docker_shell_arg(message), container, image)
+    })
+}
+
+fn docker_export_command(container: &str, image: &str, command: &str, expose: &str) -> Result<String, String> {
+    let container = docker_container_arg(container)?;
+    let image = docker_image_arg(image)?;
+    if command.len() > 4096 || command.contains('\0') || expose.len() > 1024 {
+        return Err("Invalid export configuration".into());
+    }
+    let mut changes = Vec::new();
+    if !command.trim().is_empty() {
+        changes.push(format!("--change {}", docker_shell_arg(&format!("CMD {}", command.trim()))));
+    }
+    for port in expose.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+        let (number, protocol) = port.split_once('/').unwrap_or((port, "tcp"));
+        crate::permissions::validate_port(number)?;
+        crate::permissions::validate_protocol(protocol)?;
+        changes.push(format!("--change {}", docker_shell_arg(&format!("EXPOSE {}", port))));
+    }
+    let pipeline = format!("docker export {} | docker import {} - {}", container, changes.join(" "), image);
+    Ok(format!("bash -o pipefail -c {}", docker_shell_arg(&pipeline)))
 }
 
 /// Perform action on a container (start/stop/restart/pause/unpause)
@@ -7244,18 +7464,11 @@ pub async fn docker_container_action(
         return Err(format!("Invalid action: {}", action));
     }
 
-    let safe_id = container_id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
+    let safe_id = docker_container_arg(container_id)?;
     let cmd = format!("docker {} {}", action, safe_id);
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
-    // ponytail: exit_code -1 means ExitStatus not received (russh behavior)
-    if code > 0 {
-        let err = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("Command failed with exit code {}", code)
-        };
+    if code != 0 {
+        let err = docker_command_failure(code, &stdout, &stderr);
         return Err(format!(
             "Failed to {} container: {}",
             action, err
@@ -7272,22 +7485,15 @@ pub async fn docker_container_remove(
     container_id: &str,
     force: bool,
 ) -> Result<String, String> {
-    let safe_id = container_id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
+    let safe_id = docker_container_arg(container_id)?;
     let cmd = if force {
         format!("docker rm -f {}", safe_id)
     } else {
         format!("docker rm {}", safe_id)
     };
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
-    // ponytail: exit_code -1 means ExitStatus not received (russh behavior)
-    if code > 0 {
-        let err = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("Command failed with exit code {}", code)
-        };
+    if code != 0 {
+        let err = docker_command_failure(code, &stdout, &stderr);
         return Err(format!("Failed to remove container: {}", err));
     }
     Ok(format!("Container {} removed successfully", safe_id))
@@ -7310,24 +7516,17 @@ pub async fn docker_container_batch_action(
 
     let mut results = Vec::with_capacity(container_ids.len());
     for id in container_ids {
-        let safe_id = id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
-        if safe_id.is_empty() {
-            results.push(DockerBatchResult { id, ok: false, message: "Invalid container id".into() });
-            continue;
-        }
+        let safe_id = match docker_container_arg(&id) {
+            Ok(value) => value,
+            Err(message) => { results.push(DockerBatchResult { id, ok: false, message }); continue; }
+        };
         let cmd = format!("docker {} {}", action, safe_id);
         let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
-        if code > 0 {
-            let err = if !stderr.trim().is_empty() {
-                stderr.trim().to_string()
-            } else if !stdout.trim().is_empty() {
-                stdout.trim().to_string()
-            } else {
-                format!("Command failed with exit code {}", code)
-            };
-            results.push(DockerBatchResult { id: safe_id.clone(), ok: false, message: err });
+        if code != 0 {
+            let err = docker_command_failure(code, &stdout, &stderr);
+            results.push(DockerBatchResult { id, ok: false, message: err });
         } else {
-            results.push(DockerBatchResult { id: safe_id, ok: true, message: format!("{}ed", action) });
+            results.push(DockerBatchResult { id, ok: true, message: format!("{}ed", action) });
         }
     }
     Ok(results)
@@ -7343,28 +7542,21 @@ pub async fn docker_container_batch_remove(
 ) -> Result<Vec<DockerBatchResult>, String> {
     let mut results = Vec::with_capacity(container_ids.len());
     for id in container_ids {
-        let safe_id = id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
-        if safe_id.is_empty() {
-            results.push(DockerBatchResult { id, ok: false, message: "Invalid container id".into() });
-            continue;
-        }
+        let safe_id = match docker_container_arg(&id) {
+            Ok(value) => value,
+            Err(message) => { results.push(DockerBatchResult { id, ok: false, message }); continue; }
+        };
         let cmd = if force {
             format!("docker rm -f {}", safe_id)
         } else {
             format!("docker rm {}", safe_id)
         };
         let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
-        if code > 0 {
-            let err = if !stderr.trim().is_empty() {
-                stderr.trim().to_string()
-            } else if !stdout.trim().is_empty() {
-                stdout.trim().to_string()
-            } else {
-                format!("Command failed with exit code {}", code)
-            };
-            results.push(DockerBatchResult { id: safe_id.clone(), ok: false, message: err });
+        if code != 0 {
+            let err = docker_command_failure(code, &stdout, &stderr);
+            results.push(DockerBatchResult { id, ok: false, message: err });
         } else {
-            results.push(DockerBatchResult { id: safe_id, ok: true, message: "removed".into() });
+            results.push(DockerBatchResult { id, ok: true, message: "removed".into() });
         }
     }
     Ok(results)
@@ -7383,32 +7575,14 @@ pub async fn docker_container_commit(
     export_expose: &str,
     app_handle: &AppHandle,
 ) -> Result<String, String> {
-    let safe_id = container_id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
-    // ponytail: sanitize image name — allow [a-z0-9._/:-]
-    let safe_image: String = image_name.chars().filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '/' | ':' | '-')).collect();
-    if safe_image.is_empty() {
-        return Err("Image name cannot be empty".to_string());
-    }
+    let safe_id = docker_container_arg(container_id)?;
+    docker_image_arg(image_name)?;
+    let safe_image = image_name;
+    let commit_command = docker_commit_command(container_id, image_name, message)?;
 
     match mode {
         "export" => {
-            // ponytail: build --change flags for CMD and EXPOSE
-            let mut changes = String::new();
-            if !export_cmd.trim().is_empty() {
-                changes.push_str(&format!("--change 'CMD {}' ", export_cmd.trim()));
-            }
-            if !export_expose.trim().is_empty() {
-                for port in export_expose.split(',') {
-                    let port = port.trim();
-                    if !port.is_empty() {
-                        changes.push_str(&format!("--change 'EXPOSE {}' ", port));
-                    }
-                }
-            }
-            let cmd = format!(
-                "echo '[export] Exporting container...'; docker export {} | docker import {} - {}",
-                safe_id, changes.trim(), safe_image
-            );
+            let cmd = docker_export_command(container_id, image_name, export_cmd, export_expose)?;
             docker_stream_exec(session, cache, session_id, &cmd, 300, app_handle).await?;
             Ok(format!("Container exported as {}", safe_image))
         }
@@ -7419,34 +7593,25 @@ pub async fn docker_container_commit(
             );
             docker_stream_exec(session, cache, session_id, &clean_cmd, 120, app_handle).await?;
 
-            let cmd = if message.is_empty() {
-                format!("docker commit {} {}", safe_id, safe_image)
-            } else {
-                let safe_msg = message.replace('"', "\\\"");
-                format!("docker commit -m \"{}\" {} {}", safe_msg, safe_id, safe_image)
-            };
+            let cmd = commit_command;
             let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 120).await?;
-            if code > 0 {
-                let err = if !stderr.trim().is_empty() { stderr.trim().to_string() } else if !stdout.trim().is_empty() { stdout.trim().to_string() } else { format!("Command failed with exit code {}", code) };
+            if code != 0 {
+                let err = docker_command_failure(code, &stdout, &stderr);
                 return Err(format!("Failed to commit container: {}", err));
             }
             Ok(format!("Container committed as {}", safe_image))
         }
-        _ => {
+        "direct" | "" => {
             // direct mode
-            let cmd = if message.is_empty() {
-                format!("docker commit {} {}", safe_id, safe_image)
-            } else {
-                let safe_msg = message.replace('"', "\\\"");
-                format!("docker commit -m \"{}\" {} {}", safe_msg, safe_id, safe_image)
-            };
+            let cmd = commit_command;
             let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 120).await?;
-            if code > 0 {
-                let err = if !stderr.trim().is_empty() { stderr.trim().to_string() } else if !stdout.trim().is_empty() { stdout.trim().to_string() } else { format!("Command failed with exit code {}", code) };
+            if code != 0 {
+                let err = docker_command_failure(code, &stdout, &stderr);
                 return Err(format!("Failed to commit container: {}", err));
             }
             Ok(format!("Container committed as {}", safe_image))
         }
+        _ => Err("Invalid Docker commit mode".into()),
     }
 }
 
@@ -7458,13 +7623,13 @@ pub async fn docker_container_logs(
     container_id: &str,
     lines: usize,
 ) -> Result<String, String> {
-    let safe_id = container_id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
+    let safe_id = docker_container_arg(container_id)?;
     let cmd = format!("docker logs --tail {} {} 2>&1", lines.min(5000), safe_id);
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
     if code != 0 {
         return Err(format!(
             "Failed to get logs: {}",
-            if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() }
+            docker_command_failure(code, &stdout, &stderr)
         ));
     }
     Ok(stdout)
@@ -7497,16 +7662,9 @@ pub async fn docker_image_list(
         }
     }
 
-    // ponytail: docker may return non-zero with warnings but still output valid data
-    // exit_code -1 means ExitStatus was not received (russh may deliver it after Eof/Close)
-    if images.is_empty() && code > 0 {
-        let err = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("Command failed with exit code {}", code)
-        };
+    // Partial stdout is not proof of a successful Docker query.
+    if code != 0 {
+        let err = docker_command_failure(code, &stdout, &stderr);
         return Err(format!("Failed to list images: {}", err));
     }
 
@@ -7521,14 +7679,8 @@ pub async fn docker_image_pull(
     image_name: &str,
     app_handle: &AppHandle,
 ) -> Result<String, String> {
-    // Validate image name format
-    if image_name.is_empty() || image_name.contains(|c: char| c.is_whitespace() || c == ';' || c == '|' || c == '&') {
-        return Err("Invalid image name".to_string());
-    }
-
-    // ponytail: Docker requires lowercase repository names, auto-convert to avoid user error
-    let image_name_lower = image_name.to_lowercase();
-    let cmd = format!("docker pull {}", image_name_lower);
+    // Tags may be case sensitive; validate and quote the original reference.
+    let cmd = format!("docker pull {}", docker_image_arg(image_name)?);
     let output = docker_stream_exec(session, cache, session_id, &cmd, 600, app_handle).await
         .map_err(|e| format!("Failed to pull image: {}", e))?;
 
@@ -7548,18 +7700,11 @@ pub async fn docker_image_remove(
     _session_id: &str,
     image_id: &str,
 ) -> Result<String, String> {
-    let safe_id = image_id.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_' || *c == ':' || *c == '/' || *c == '.').collect::<String>();
+    let safe_id = docker_image_arg(image_id)?;
     let cmd = format!("docker rmi {}", safe_id);
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
-    // ponytail: exit_code -1 means ExitStatus not received (russh behavior)
-    if code > 0 {
-        let err = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("Command failed with exit code {}", code)
-        };
+    if code != 0 {
+        let err = docker_command_failure(code, &stdout, &stderr);
         return Err(format!("Failed to remove image: {}", err));
     }
     Ok(format!("Image {} removed successfully", safe_id))
@@ -7573,11 +7718,10 @@ pub async fn docker_image_load(
     file_path: &str,
     app_handle: &AppHandle,
 ) -> Result<String, String> {
-    // ponytail: sanitize path — allow alphanumeric, /, ., -, _
-    let safe_path: String = file_path.chars().filter(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_')).collect();
-    if safe_path.is_empty() || !safe_path.starts_with('/') {
+    if !file_path.starts_with('/') || file_path.len() > 4096 || file_path.chars().any(char::is_control) {
         return Err("Invalid file path".to_string());
     }
+    let safe_path = docker_shell_arg(file_path);
     let cmd = format!("docker load -i {}", safe_path);
     docker_stream_exec(session, cache, session_id, &cmd, 600, app_handle).await?;
     Ok(format!("Image loaded from {}", safe_path))
@@ -7592,24 +7736,14 @@ pub async fn docker_image_run(
     run_args: &str,
     app_handle: &AppHandle,
 ) -> Result<String, String> {
-    // Validate image name
-    if image_name.is_empty() || image_name.contains(|c: char| c.is_whitespace() || c == ';' || c == '|' || c == '&' || c == '`' || c == '$') {
-        return Err("Invalid image name".to_string());
-    }
-
-    // Validate run args - block shell injection characters
-    if run_args.contains(';') || run_args.contains('|') || run_args.contains('&') || run_args.contains('`') || run_args.contains('$') || run_args.contains('\n') {
-        return Err("Invalid arguments: dangerous characters detected".to_string());
-    }
-
-    // ponytail: auto-lowercase for consistency with pull
-    let image_lower = image_name.to_lowercase();
+    let image_arg = docker_image_arg(image_name)?;
+    let args = docker_run_args(run_args)?;
     
     // Build command: docker run {args} {image}
     let cmd = if run_args.trim().is_empty() {
-        format!("docker run -d {}", image_lower)
+        format!("docker run -d {}", image_arg)
     } else {
-        format!("docker run {} {}", run_args.trim(), image_lower)
+        format!("docker run {} {}", args, image_arg)
     };
 
     let output = docker_stream_exec(session, cache, session_id, &cmd, 600, app_handle).await
@@ -7617,7 +7751,7 @@ pub async fn docker_image_run(
 
     let _ = app_handle.emit("docker-action-progress", serde_json::json!({
         "sessionId": session_id,
-        "line": format!("Container started from {}!", image_lower),
+        "line": format!("Container started from {}!", image_name),
         "status": "done",
     }));
 
@@ -7640,6 +7774,135 @@ pub async fn docker_get_mirror_config(
     Ok(mirrors)
 }
 
+fn docker_mirror_script(mirrors: &[String]) -> Result<String, String> {
+    if mirrors.len() > 32 { return Err("Too many Docker mirrors".into()); }
+    for mirror in mirrors {
+        crate::permissions::validate_gpg_key_url(mirror)?;
+    }
+    let json = serde_json::to_string(mirrors).map_err(|_| "Invalid Docker mirrors".to_string())?;
+    // Preserve unrelated daemon settings and reject malformed existing JSON.
+    // Passing JSON as a single quoted argv value avoids shell/heredoc injection.
+    let python = r#"import json, os, stat, sys, tempfile
+path = '/etc/docker/daemon.json'
+os.makedirs('/etc/docker', exist_ok=True)
+config = {}
+mode = 0o644
+if os.path.exists(path):
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    with open(path) as source:
+        config = json.load(source)
+if not isinstance(config, dict):
+    raise ValueError('Docker daemon configuration must be an object')
+config['registry-mirrors'] = json.loads(sys.argv[1])
+fd, temporary = tempfile.mkstemp(prefix='.leepanel-', dir='/etc/docker')
+try:
+    with os.fdopen(fd, 'w') as target:
+        json.dump(config, target, indent=2)
+        target.write('\n')
+        target.flush()
+        os.fsync(target.fileno())
+    os.chmod(temporary, mode)
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+"#;
+    Ok(format!("set -e\npython3 -c {} {}\nsystemctl daemon-reload\nsystemctl restart docker\nprintf '%s\\n' 'Docker mirrors configured'\n", docker_shell_arg(python), docker_shell_arg(&json)))
+}
+
+#[cfg(test)]
+mod management_command_tests {
+    use super::*;
+
+    #[test]
+    fn docker_rejects_shell_and_option_injection_without_changing_target() {
+        for value in ["--all", "-f", "web$(id)", "web`id`", "web;id", "web\nnext", ""] {
+            assert!(docker_container_arg(value).is_err(), "{value}");
+            assert!(docker_image_arg(value).is_err(), "{value}");
+        }
+        assert_eq!(docker_container_arg("web.app-1").unwrap(), "'web.app-1'");
+        assert_eq!(docker_image_arg("registry.example/app:Release-A").unwrap(), "'registry.example/app:Release-A'");
+        assert!(docker_container_arg("repo/image:tag").is_err());
+    }
+
+    #[test]
+    fn docker_commit_treats_message_as_one_literal_argument() {
+        let message = "release $(id) `whoami` 'quoted' \"double\"";
+        assert_eq!(docker_commit_command("web.app", "app:V1", message).unwrap(),
+            "docker commit -m 'release $(id) `whoami` '\\''quoted'\\'' \"double\"' 'web.app' 'app:V1'");
+        assert!(docker_commit_command("--all", "app", "").is_err());
+        assert!(docker_commit_command("app", "app", "nul\0").is_err());
+    }
+
+    #[test]
+    fn docker_export_quotes_command_and_validates_exposed_ports() {
+        let cmd = docker_export_command("web", "app:V1", "echo '$(id)'", "80,443/tcp,53/udp").unwrap();
+        assert!(cmd.starts_with("bash -o pipefail -c '"));
+        assert!(cmd.contains("--change "));
+        for invalid in ["80';id;#", "0", "65536", "80/icmp", "80\nRUN evil"] {
+            assert!(docker_export_command("web", "app", "", invalid).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_export_shell_preserves_failure_and_literal_arguments() {
+        // A shell function replaces Docker, so no daemon, image or container
+        // is accessed. It also catches accidental expansion of the CMD data.
+        let script = docker_export_command("web", "app:V1", "echo '$(printf INJECTED >&2)'", "80/tcp").unwrap();
+        for (export_code, import_code, expected) in [(7, 0, 7), (0, 9, 9), (0, 0, 0)] {
+            let fixture = format!(r#"docker() {{
+case "$1" in
+export) return {export_code} ;;
+import) printf '%s\n' "$@"; return {import_code} ;;
+esac
+}}
+export -f docker
+{script}"#);
+            let output = std::process::Command::new("bash").arg("-c").arg(fixture).output().unwrap();
+            assert_eq!(output.status.code(), Some(expected));
+            assert!(output.stderr.is_empty(), "CMD substitution must never execute");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("CMD echo '$(printf INJECTED >&2)'"));
+        }
+    }
+
+    #[test]
+    fn docker_run_groups_words_without_shell_expansion_or_redirection() {
+        assert_eq!(docker_run_args("-p 8080:80 -e 'GREETING=hello world' -d").unwrap(),
+            "'-p' '8080:80' '-e' 'GREETING=hello world' '-d'");
+        assert_eq!(docker_run_args("-e 'X=$(id)' > /tmp/file").unwrap(),
+            "'-e' 'X=$(id)' '>' '/tmp/file'");
+        assert_eq!(docker_run_args("-e \"EMPTY=\" --name web\\ app").unwrap(),
+            "'-e' 'EMPTY=' '--name' 'web app'");
+        assert_eq!(docker_run_args(r#"-e "REGEX=\d+""#).unwrap(), "'-e' 'REGEX=\\d+'");
+        for invalid in ["'unterminated", "trailing\\", "line\nnext", "nul\0"] {
+            assert!(docker_run_args(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn docker_mirrors_reject_injection_and_keep_existing_config() {
+        for value in ["https://host/$(id)", "https://host/`id`", "https://host\nDAEMON_EOF\nid", "https://host/\"bad"] {
+            assert!(docker_mirror_script(&[value.into()]).is_err());
+        }
+        let script = docker_mirror_script(&["https://registry.example".into()]).unwrap();
+        assert!(script.starts_with("set -e\n"));
+        assert!(script.contains("json.load(source)"));
+        assert!(script.contains("os.replace(temporary, path)"));
+        assert!(!script.contains("<<"));
+    }
+
+    #[test]
+    fn firewall_status_does_not_claim_stopped_or_denied_as_running() {
+        assert!(!parse_firewalld_output("FW_TYPE=firewalld\nnot running\n").unwrap().enabled);
+        assert!(parse_firewalld_output("FW_TYPE=firewalld\nrunning\n80/tcp\n").unwrap().enabled);
+        assert!(!parse_iptables_output("FW_TYPE=iptables\n").unwrap().enabled);
+        assert!(parse_iptables_output("FW_TYPE=iptables\nChain INPUT (policy ACCEPT)\n").unwrap().enabled);
+        let rules = parse_firewalld_output("running\nrule family=\"ipv4\" source address=\"10.0.0.0/8\" port port=\"80\" protocol=\"tcp\" accept\n").unwrap();
+        assert_eq!(rules.rules.len(), 1, "rich-rule CIDR must not become an extra port rule");
+    }
+}
+
 /// Set Docker mirror/registry configuration
 pub async fn docker_set_mirror_config(
     session: &SshSession,
@@ -7647,27 +7910,13 @@ pub async fn docker_set_mirror_config(
     _session_id: &str,
     mirrors: &[String],
 ) -> Result<String, String> {
-    // Build JSON for daemon.json
-    let mirrors_json: Vec<String> = mirrors.iter().map(|m| format!("\"{}\"" , m)).collect();
-    let mirrors_array = mirrors_json.join(",");
-
-    let script = format!(r#"
-mkdir -p /etc/docker
-cat > /etc/docker/daemon.json << 'DAEMON_EOF'
-{{
-  "registry-mirrors": [{mirrors}]
-}}
-DAEMON_EOF
-systemctl daemon-reload
-systemctl restart docker
-echo "Docker mirror configured: {mirrors}"
-"#, mirrors = mirrors_array);
+    let script = docker_mirror_script(mirrors)?;
 
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &script, 30).await?;
     if code != 0 {
         return Err(format!(
             "Failed to configure mirror: {}",
-            if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() }
+            docker_command_failure(code, &stdout, &stderr)
         ));
     }
     Ok("Docker mirror configured successfully. Docker service restarted.".to_string())

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.30 — 2026-12-06（候选，发布验证进行中）
+
+### 中文
+
+- 新增 AI 终端“审批式运维”：默认关闭的管理模式、独立 Token/服务器/工具/操作/风险/有效期授权、能力检测、持久计划、Web 人工批准、后台状态与审计；一个 Token 可继续独立授权多台服务器，MCP 无自批或直接执行入口
+- 新增 `ops_capabilities`、`ops_plan`、`ops_plan_status`、`ops_cancel_plan`，严格 Schema 拒绝重复/额外字段；计划绑定规范参数、目标身份、预检查及授权版本，事务单次审批、防并发、到期/撤销/紧急停用失效，握手及准备期间实时重检
+- 增加受控 APT 固定版本安装/索引刷新、官方签名源 Docker 安装、UFW/firewalld 允许规则与启用、nginx/apache2/cron/rsyslog 的 restart/reload；远程写目标限 Ubuntu 24.04 amd64、Debian 12 amd64，实际隔离 Linux 结果见验收报告
+- 防火墙修改前建立备份和持久 systemd 回滚定时器，保留实际 SSH 管理端口，通过独立新 SSH 验证后才取消回滚；已有 Docker、管理器歧义及无法可靠恢复时拒绝写入，结果不确定时保留服务器写租约并要求人工核对
+- SSH 主机信任按主机与端口绑定；旧 host-only 记录保留，首次使用准确端点需重新核对确认。保存其他服务器授权不会隐式重新信任身份已变化的目标
+- SQLite 新增独立 ops schema1 事务迁移；旧全局 schema10、服务器配置、凭据机制及原 `/data/master.key` 保留，重启不重跑任务，提供迁移/并发/备份恢复回归
+- 延续阶段 A 安全整改：修复远程参数注入、上传分块重试重复追加、无限输出/文件预览读取、退出状态误判、MCP 授权竞态及非事务迁移；旧危险 Web Docker 安装/卸载与防火墙写入口保持拒绝
+- fnOS 全部新 ops 写操作拒绝，不安装或替换其自带 Docker，不读取/保存 sudo 密码，不自动修改用户组；真实 fnOS、Antigravity/Claude Code/Codex 原生客户端仍未验证。最终源码、隔离 Linux、GHCR 双架构与 Compose Smoke 证据见 [v1.0.30 发布说明](docs/AI-MANAGEMENT-RELEASE-v1.0.30.zh-CN.md)
+
+### English
+
+- Added approval-based operations inside AI Terminal with management disabled by default, independent token/server/tool/operation/risk/expiry grants, detected capabilities, durable plans, authenticated Web approval, background status and audit records; one token can retain separate grants for multiple servers, with no MCP self-approval or direct execution tool
+- Added four strict-schema MCP tools: `ops_capabilities`, `ops_plan`, `ops_plan_status` and `ops_cancel_plan`; canonical plan integrity binds target identity, parameters, prechecks and grant revision, with transactional single-use approval, concurrency leases, expiry/revocation/emergency invalidation and dispatch-time authorization checks
+- Added controlled fixed-version APT installs/index refresh, signed official Docker installation, UFW/firewalld allow rules and enable, and restart/reload for a closed noncritical service list; remote writes are limited to Ubuntu 24.04 amd64 and Debian 12 amd64, subject to the recorded isolated Linux acceptance results
+- Added persistent systemd firewall rollback, actual SSH-port protection and a separate identity-verified SSH probe before committing; ambiguous managers and existing Docker firewall environments are blocked, while uncertain outcomes retain a write lease for manual investigation
+- Bound SSH host trust to host and port; legacy host-only entries remain stored but require confirmation for the exact endpoint. Editing another server's grant does not implicitly retrust a changed identity
+- Added a separate transactional ops schema1 while keeping global schema10, existing server configuration, encrypted credentials and the original `/data/master.key`; interrupted jobs are never automatically rerun, with migration, concurrency and backup/restore regressions
+- Included the preceding security audit fixes for remote argument injection, repeated upload chunks, unbounded output/preview reads, exit-status handling, MCP authorization races and migration atomicity; unsafe legacy Web Docker/firewall write paths remain blocked
+- All new fnOS operations writes are blocked, including Docker replacement; no sudo-password storage or automatic group changes. Real fnOS and the three official AI clients remain unverified; final source, Linux, multi-architecture image and Compose evidence is tracked in the release report
+
 ## 1.0.29 — 2026-12-01
 
 ### 中文
