@@ -10,7 +10,7 @@
 | 项目 | LeePanel-Docker（LeePanel 的非官方 Docker/Web 适配版） |
 | 仓库 | https://github.com/hetun925/LeePanel-Docker |
 | 镜像 | `ghcr.io/hetun925/leepanel-docker:latest` |
-| 版本标签 | 每次 main 构建发布 `latest` 与 `v<package.json 版本>`（当前为 `v1.0.28`）；生产环境建议固定 `v` 版本标签 |
+| 版本标签 | 每次明确发布 `latest` 与 `v<package.json 版本>`（当前为 `v1.0.30`）；生产环境建议固定 `v` 版本标签或 index digest |
 | 上游项目 | [LeePanel](https://github.com/gna1280072/LeePanel)，MIT License，Copyright (c) 2026 LeePanel |
 | 许可证 | MIT；保留上游 `LICENSE`、`NOTICE` 与第三方许可证（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)） |
 | 项目性质 | 社区非官方项目，不是原作者发布的官方版本，未获原作者背书；不修改原作者仓库 |
@@ -29,6 +29,7 @@
 - v1.0.26 发布复验（2026-11-28）：run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46115421010> 的 5 个 job 全部成功；GHCR `v1.0.26`/`latest` 指向同一 index `sha256:5484e49edc5d420bc40d57f74c8a29ab475467fe6eee68a3eacd29d9873c52f7`；OCI `version=1.0.26`、`revision=e6230c2…`；GitHub Release `v1.0.26` 已创建。arm64 在 QEMU 下验证，不是原生 arm64 硬件。
 - v1.0.27 发布复验（2026-11-29）：run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46239884002> 的 5 个 job 全部成功；GHCR `v1.0.27`/`latest` 指向同一 index `sha256:948af5d37d185fa377bd239a45a40e6dfa24ad8d442e6aac5c92e69332868324`；amd64 `sha256:fa524527…`、arm64 `sha256:31209f2c…`；OCI `version=1.0.27`、`revision=bfc851c…`；GitHub Release `v1.0.27` 已创建。同日已在真实 fnOS NAS 完成生产升级：`leepanel` 容器健康，现有 `leepanel-data`/`master.key` 保留，升级前冷备份与 `v1.0.26` 回滚容器已保留。详见 [AI 终端实现说明](AI-TERMINAL.zh-CN.md) 第 8 节。
 - v1.0.28 发布复验（2026-11-29）：run <https://github.com/hetun925/LeePanel-Docker/actions/runs/46244885085> 的 5 个 job 全部成功；GHCR `v1.0.28`/`latest` 指向同一 index `sha256:0a2f17dc59b2bcac2fb3fc0490112c18216f005f684b84b13f4df98280ba3f6c`；amd64 `sha256:4d5248ad…`、arm64 `sha256:350e5999…`；OCI `version=1.0.28`、`revision=a957768…`；GitHub Release `v1.0.28` 已创建。同日生产 NAS 升级到 v1.0.28：AI 终端「复制连接配置」按钮修复，现有数据与 `master.key` 保留，`v1.0.27` 回滚容器与冷备份已保留。
+- v1.0.30 发布复验（2026-12-06）：源码检查 run 47613934090 与 PR 复跑均通过；隔离 Linux run 47613934071 与 PR 复跑均通过四类场景；GHCR run 47614694375 的 5 个 job 全部成功。`v1.0.30`/`latest` 指向 index `sha256:720b34111f6f21ce74fdfee27e6b91d464b8ea2433159e16ababb7526254d3ff`，OCI `version=1.0.30`、`revision=c741139…`，两个平台均带 provenance 与 SBOM。GitHub Release 已创建。本次未升级生产 NAS；真实 fnOS 写操作和官方 AI 客户端原生流程未验证。
 
 #### 真实飞牛 NAS 验收（用户确认，2026-11-28）
 

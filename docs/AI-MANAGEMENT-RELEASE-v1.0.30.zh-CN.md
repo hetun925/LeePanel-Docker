@@ -1,23 +1,28 @@
 # v1.0.30 发布与飞牛 NAS 更新说明
 
-更新日期：2026-12-06（Asia/Shanghai）。**当前为候选发布说明，GHCR 发布及 Smoke 结果待补录；下列更新步骤仅在版本发布成功后执行。** 本次开发未连接生产 NAS/VPS 进行写操作。
+更新日期：2026-12-06（Asia/Shanghai）。v1.0.30 已发布到 GHCR，双架构 Image Smoke 与 Compose Smoke 均通过。本次开发未连接生产 NAS/VPS 进行写操作，飞牛 NAS 的实际升级由部署者按本文验收。
 
 ## 版本与发布证据
 
 | 项目 | 当前值 |
 |---|---|
-| 候选版本代码 | `v1.0.30` |
-| 固定镜像标签 | `ghcr.io/hetun925/leepanel-docker:v1.0.30`（待确认已发布） |
+| 发布版本 | `v1.0.30` |
+| 固定镜像标签 | `ghcr.io/hetun925/leepanel-docker:v1.0.30` |
 | 原始 main 基础 | `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7` |
-| 最终功能提交 / main 提交 | 待推送及合并后记录 |
-| Linux 验收 Actions run | 待实际执行后记录 |
-| GHCR 发布 Actions run | 待实际执行后记录 |
-| amd64 / arm64 Image Smoke | 待实际执行后记录 |
-| Compose Smoke | 待实际执行后记录 |
-| GHCR index digest / OCI revision | 待实际读取后记录，不以构建开始或标签名代替 |
-| GitHub Release | 待创建后记录 |
+| 最终功能提交 / main 提交 | `db16ecb579b3ab7e01f5cf983ef125ef00169dbf` / `c7411395e209051bbc91f7f38dcb23b2b260db10` |
+| 源码检查 Actions run | [47613934090](https://github.com/hetun925/LeePanel-Docker/actions/runs/47613934090)；PR 复跑 [47614177431](https://github.com/hetun925/LeePanel-Docker/actions/runs/47614177431) |
+| Linux 验收 Actions run | [47613934071](https://github.com/hetun925/LeePanel-Docker/actions/runs/47613934071)；PR 独立复跑 [47614177488](https://github.com/hetun925/LeePanel-Docker/actions/runs/47614177488) |
+| GHCR 发布 Actions run | [47614694375](https://github.com/hetun925/LeePanel-Docker/actions/runs/47614694375) |
+| amd64 / arm64 Image Smoke | 均通过（同一 run 的 `Smoke test amd64` / `Smoke test arm64`）；arm64 使用 CI QEMU |
+| Compose Smoke | 通过（同一 run 的 `Compose smoke (amd64)`） |
+| GHCR index digest | `sha256:720b34111f6f21ce74fdfee27e6b91d464b8ea2433159e16ababb7526254d3ff` |
+| linux/amd64 manifest | `sha256:078dfcdaa653dcd63438f35f6979133bf0ca402abb5dea471e8c526dce9f71c8` |
+| linux/arm64 manifest | `sha256:274851da5523061534004a96c7de4dbae456fa4f9e1031ade3faaa902e1915a3` |
+| OCI version / revision | `1.0.30` / `c7411395e209051bbc91f7f38dcb23b2b260db10` |
+| provenance / SBOM | 两个平台均含 SLSA provenance v1 与 SPDX SBOM attestation |
+| GitHub Release | [v1.0.30](https://github.com/hetun925/LeePanel-Docker/releases/tag/v1.0.30) |
 
-发布须先完成最终源码测试、安全扫描和隔离 Linux 验证，再运行 main 上的显式发布工作流。既有版本标签保留，不覆盖旧提交，不强制推送。发布工作流的成功结果和镜像 digest 必须与最终版本/提交一致。
+最终源码检查为前端 74/74、Rust Web 180/180 通过，Gitleaks 扫描 396 个提交且无泄漏。隔离 Linux 验收连续两轮通过 Ubuntu 24.04/UFW 正常、Debian 12/firewalld 正常、回滚成功及回滚失败四类场景。既有版本标签保留，本次未覆盖旧提交或强推。
 
 ## 本版本变化与使用边界
 
@@ -64,7 +69,7 @@ docker exec leepanel /app/leepanel-server healthcheck
 docker compose logs --tail 100 leepanel
 ```
 
-使用飞牛 Docker 项目界面时，把镜像版本改为 `v1.0.30` 后重新拉取并重新构建该项目；继续挂载原 `/data`。界面上的“构建/重建”应仅替换镜像容器，不清除卷。精确 digest 可在最终发布证据补齐后用于进一步固定镜像。
+使用飞牛 Docker 项目界面时，把镜像版本改为 `v1.0.30` 后重新拉取并重新构建该项目；继续挂载原 `/data`。界面上的“构建/重建”应仅替换镜像容器，不清除卷。需要进一步固定一次发布快照时，可把镜像写成 `ghcr.io/hetun925/leepanel-docker@sha256:720b34111f6f21ce74fdfee27e6b91d464b8ea2433159e16ababb7526254d3ff`。
 
 ## 更新后验收
 
