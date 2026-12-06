@@ -30,6 +30,8 @@ cleanup() {
     # Only public boot diagnostics are retained. Guest userdata, keys, passwords,
     # SQLite/vault data, raw application responses and process env are excluded.
     [ ! -f "$WORK/readiness-ssh.log" ] || cp "$WORK/readiness-ssh.log" "$OPS_VM_RESULT_DIR/readiness-ssh.log"
+    [ ! -f "$WORK/cloud-init-status.log" ] || cp "$WORK/cloud-init-status.log" "$OPS_VM_RESULT_DIR/cloud-init-status.log"
+    [ ! -f "$WORK/cloud-init-output.log" ] || cp "$WORK/cloud-init-output.log" "$OPS_VM_RESULT_DIR/cloud-init-output.log"
   fi
 }
 trap cleanup EXIT
@@ -65,7 +67,7 @@ host_public = (root / 'host-key.pub').read_text().strip()
 (root / 'known_hosts').write_text('[127.0.0.1]:2222 ' + host_public + '\n')
 manager = os.environ['OPS_VM_FIREWALL']
 packages = ['sudo', 'curl', 'gnupg', 'gpgv', 'gzip', 'psmisc', 'util-linux', 'coreutils',
-            'tar', 'iproute2', 'nginx', 'ca-certificates', manager]
+            'tar', 'iproute2', 'nginx', 'ca-certificates', 'nftables', 'iptables', manager]
 cloud = {
     'hostname': 'leepanel-disposable-ops', 'manage_etc_hosts': True,
     'ssh_pwauth': True, 'disable_root': True,
@@ -135,12 +137,19 @@ READINESS_DEADLINE=$((SECONDS + 720))
 NEXT_DIAGNOSTIC=$((SECONDS + 60))
 while [ "$SECONDS" -lt "$READINESS_DEADLINE" ]; do
   if "${SSH[@]}" 'test -f /var/lib/ops-fixture-ready' > "$WORK/readiness-ssh.log" 2>&1; then
-    if "${SSH[@]}" 'sudo -n cloud-init status --wait' > "$WORK/cloud-init-status.log" 2>&1; then
+    STATUS_RC=0
+    "${SSH[@]}" 'sudo -n cloud-init status --long' > "$WORK/cloud-init-status.log" 2>&1 || STATUS_RC=$?
+    # Ubuntu 24.04 may return 2 for a completed run with recoverable module
+    # warnings. The fixture marker is touched by the final runcmd only after
+    # all required users, packages, services and the SSH listener succeeded.
+    if grep -Eq '^status:[[:space:]]+done' "$WORK/cloud-init-status.log"; then
       READY=1; break
     fi
-    echo 'Cloud-init finished with an error; refusing an incomplete fixture' >&2
-    cat "$WORK/cloud-init-status.log" >&2
-    exit 1
+    if [ "$STATUS_RC" -ne 0 ] && ! grep -Eq '^status:[[:space:]]+running' "$WORK/cloud-init-status.log"; then
+      echo 'Cloud-init did not reach a verifiable done or running state' >&2
+      cat "$WORK/cloud-init-status.log" >&2
+      exit 1
+    fi
   else
     SSH_STATUS=$?
   fi
@@ -161,7 +170,10 @@ while [ "$SECONDS" -lt "$READINESS_DEADLINE" ]; do
 done
 if [ "$READY" != 1 ]; then
   echo 'Disposable VM cloud-init did not finish' >&2
-  "${SSH[@]}" 'sudo -n cloud-init status --long; sudo -n tail -n 60 /var/log/cloud-init-output.log' || true
+  "${SSH[@]}" 'sudo -n cloud-init status --long' > "$WORK/cloud-init-status.log" 2>&1 || true
+  "${SSH[@]}" 'sudo -n cat /var/log/cloud-init-output.log' > "$WORK/cloud-init-output.log" 2>&1 || true
+  cat "$WORK/cloud-init-status.log" >&2
+  tail -n 80 "$WORK/cloud-init-output.log" >&2
   exit 1
 fi
 # Prevent background distribution maintenance changing a freshly approved hash.
