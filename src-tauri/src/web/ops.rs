@@ -298,7 +298,7 @@ fn overview(ctx: &WebContext) -> Result<Value, String> {
     let count=|status:&str|->Result<i64,String>{conn.query_row("SELECT COUNT(*) FROM ops_plans WHERE status=?1",[status],|r|r.get(0)).map_err(sql_error)};
     let revision:i64=conn.query_row("SELECT revision FROM ops_config WHERE id=1",[],|r|r.get(0)).map_err(sql_error)?;
     Ok(json!({"enabled":enabled(&conn)?,"grantsRevision":revision,"grants":grants,"plans":plans,"operations":OPERATIONS,
-        "counts":{"pending":count("pending_approval")?,"executing":count("approved")?+count("executing")?,"succeeded":count("succeeded")?,"failed":count("failed")?}}))
+        "counts":{"pending":count("pending_approval")?,"executing":count("approved")?+count("executing")?+count("rollback_pending")?,"succeeded":count("succeeded")?,"failed":count("failed")?}}))
 }
 
 #[derive(Deserialize)] #[serde(rename_all="camelCase",deny_unknown_fields)] struct ServerArgs { server_id:String }
@@ -431,7 +431,7 @@ fn finish(ctx:&WebContext,id:&str,result:Result<ops_adapter::RunResult,String>)-
     let mut conn=ctx.db.lock().map_err(|_|"database lock poisoned")?;
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
     let plan=read_plan(&tx,id)?;
-    if plan.status!="executing" { return Err("Execution no longer owns this plan".into()); }
+    if !matches!(plan.status.as_str(),"executing"|"rollback_pending") { return Err("Execution no longer owns this plan".into()); }
     let (status,code,stdout,stderr,rollback,uncertain)=match result {
         Ok(result)=>{
             let status=if result.success && !result.uncertain && result.exit_code==Some(0){"succeeded"}
@@ -442,7 +442,7 @@ fn finish(ctx:&WebContext,id:&str,result:Result<ops_adapter::RunResult,String>)-
     };
     let progress=if uncertain{"Remote outcome uncertain; further writes to this server are blocked. Inspect remote jobs before recovery."}
         else if status=="succeeded"{"Completed and verified"}else if status=="rolled_back"{"Operation failed; previous firewall configuration restored"}else{"Operation failed; inspect the result for partial changes"};
-    tx.execute("UPDATE ops_plans SET status=?2,finished_at=?3,progress=?4,stdout=?5,stderr=?6,exit_code=?7,rollback_status=?8,uncertain=?9 WHERE id=?1 AND status='executing'",
+    tx.execute("UPDATE ops_plans SET status=?2,finished_at=?3,progress=?4,stdout=?5,stderr=?6,exit_code=?7,rollback_status=?8,uncertain=?9 WHERE id=?1 AND status IN('executing','rollback_pending')",
         params![id,status,now(),progress,bounded(&stdout,MAX_OUTPUT),bounded(&stderr,MAX_OUTPUT),code,rollback,uncertain]).map_err(sql_error)?;
     audit(&tx,"executor",status,Some(id),progress)?; tx.commit().map_err(sql_error)
 }
@@ -494,7 +494,7 @@ pub fn recheck_dispatch(ctx:&WebContext)->Result<(),String> {
     }
     let Ok(id)=EXECUTION_PLAN.try_with(Clone::clone) else { return Ok(()); };
     let plan=read_plan(&conn,&id)?;
-    if plan.status!="executing" { return Err("Operation no longer owns its execution lease".into()); }
+    if !matches!(plan.status.as_str(),"executing"|"rollback_pending") { return Err("Operation no longer owns its execution lease".into()); }
     validate_plan(&conn,&plan,false)
 }
 
@@ -507,6 +507,18 @@ pub fn report_progress(ctx:&WebContext,message:&str)->Result<(),String> {
     let changed=tx.execute("UPDATE ops_plans SET progress=?2 WHERE id=?1 AND status='executing'",params![id,bounded(message,2048)]).map_err(sql_error)?;
     if changed!=1 {return Err("Operation execution lease is no longer active".into());}
     audit(&tx,"executor","step_started",Some(&id),message)?;
+    tx.commit().map_err(sql_error)
+}
+
+/// The independent remote timer owns recovery. Keep the server lease while
+/// this worker observes its result; a restart must never replay the change.
+pub fn report_rollback_pending(ctx:&WebContext)->Result<(),String> {
+    let id=EXECUTION_PLAN.try_with(Clone::clone).map_err(|_|"Missing approved execution context")?;
+    let mut conn=ctx.db.lock().map_err(|_|"database lock poisoned")?;
+    let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
+    let changed=tx.execute("UPDATE ops_plans SET status='rollback_pending',rollback_status='rollback_pending',progress='Separate SSH verification failed; autonomous rollback timer remains armed. Waiting for verified recovery.' WHERE id=?1 AND status='executing'",[&id]).map_err(sql_error)?;
+    if changed!=1 {return Err("Operation execution lease is no longer active".into());}
+    audit(&tx,"executor","rollback_pending",Some(&id),"Autonomous timer owns recovery; no new writes or automatic retries")?;
     tx.commit().map_err(sql_error)
 }
 
@@ -848,6 +860,32 @@ mod tests {
         let result=read_plan(&f.ctx.db.lock().unwrap(),&a.id).unwrap();
         assert!(result.uncertain);assert!(!result.stderr.contains("secret-fixture"));
         assert!(decide(&f.ctx,"admin",approval(&a2)).is_err());
+    }
+
+    #[tokio::test]
+    async fn observed_rollback_releases_lease_only_after_verified_recovery() {
+        let f=fixture();replace_grants(&f.ctx,"admin",vec![grant_input(&f.token,"a")]).unwrap();enable(&f);
+        let a=seed(&f,"a");let a2=seed(&f,"a");
+        decide(&f.ctx,"admin",approval(&a)).unwrap();
+        f.ctx.db.lock().unwrap().execute("UPDATE ops_plans SET status='executing' WHERE id=?1",[&a.id]).unwrap();
+        EXECUTION_PLAN.scope(a.id.clone(),async {
+            report_rollback_pending(&f.ctx).unwrap();
+            assert_eq!(read_plan(&f.ctx.db.lock().unwrap(),&a.id).unwrap().status,"rollback_pending");
+            assert!(decide(&f.ctx,"admin",approval(&a2)).is_err());
+            assert!(recheck_dispatch(&f.ctx).is_ok());
+            finish(&f.ctx,&a.id,Ok(ops_adapter::RunResult{success:false,exit_code:Some(0),stdout:String::new(),stderr:"Separate SSH failed; remote timer verified recovery".into(),rollback_status:"rolled_back".into(),uncertain:false})).unwrap();
+        }).await;
+        let recovered=read_plan(&f.ctx.db.lock().unwrap(),&a.id).unwrap();
+        assert_eq!(recovered.status,"rolled_back");assert!(!recovered.uncertain);
+        decide(&f.ctx,"admin",approval(&a2)).unwrap();
+        f.ctx.db.lock().unwrap().execute("UPDATE ops_plans SET status='executing' WHERE id=?1",[&a2.id]).unwrap();
+        EXECUTION_PLAN.scope(a2.id.clone(),async {
+            report_rollback_pending(&f.ctx).unwrap();
+            finish(&f.ctx,&a2.id,Ok(ops_adapter::RunResult{success:false,exit_code:None,stdout:String::new(),stderr:"Backup verification failed".into(),rollback_status:"rollback_failed".into(),uncertain:true})).unwrap();
+        }).await;
+        let failed=read_plan(&f.ctx.db.lock().unwrap(),&a2.id).unwrap();
+        assert_eq!(failed.status,"failed");assert!(failed.uncertain);assert_eq!(failed.rollback_status,"rollback_failed");
+        let a3=seed(&f,"a");assert!(decide(&f.ctx,"admin",approval(&a3)).is_err());
     }
 
     #[test]

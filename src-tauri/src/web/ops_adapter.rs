@@ -322,15 +322,26 @@ fn frozen_args(requested:Vec<Package>,precheck:&Value)->Result<String,String> {
     Ok(all.into_iter().map(|(name,version)|q(&format!("{name}={version}"))).collect::<Vec<_>>().join(" "))
 }
 const SOURCE_SAFETY: &str = r#"
-if grep -REiq '(trusted[[:space:]]*=[[:space:]]*yes|^Trusted:[[:space:]]*yes|allow-insecure[[:space:]]*=[[:space:]]*yes)' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null; then
-  echo 'Unverified APT source configuration is blocked' >&2; exit 65
+APT_TRUE='(yes|true|1|on|enable|enabled|with)'
+APT_SOURCE_KEYS='(trusted|allow-insecure|allow-weak|allow-downgrade-to-insecure)'
+if grep -REiq "(^|[[:space:]]|\[)${APT_SOURCE_KEYS}[[:space:]]*=[[:space:]]*['\"]?${APT_TRUE}(['\"]|[[:space:]]|\]|$)|^[[:space:]]*${APT_SOURCE_KEYS}[[:space:]]*:[[:space:]]*['\"]?${APT_TRUE}(['\"]|[[:space:]]|$)" /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null; then
+  echo 'Unverified APT source configuration is blocked' >&2
+  exit 65
 fi
-if apt-config dump | grep -Ei '(AllowUnauthenticated|AllowInsecureRepositories|AllowDowngradeToInsecureRepositories).*"(true|1)"'; then exit 65; fi
+APT_CONFIG=$(apt-config dump) || {
+  echo 'Cannot inspect APT security configuration' >&2
+  exit 65
+}
+if printf '%s\n' "$APT_CONFIG" | grep -Ei "(AllowUnauthenticated|AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories).*\"${APT_TRUE}\"" >/dev/null; then
+  echo 'Insecure APT security configuration is blocked' >&2
+  exit 65
+fi
 "#;
 fn docker_precheck_script(cap:&Value)->Result<String,String> {
     let id=s(&cap["system"],"id"); let code=s(&cap["system"],"codename"); let arch=s(&cap["system"],"architecture");
     if !code.bytes().all(|c|c.is_ascii_lowercase()) || code.is_empty() || !matches!(id,"ubuntu"|"debian") || !matches!(arch,"amd64"|"arm64") { return Err("Unrecognized Docker repository target".into()); }
-    Ok(format!(r#"set -eu
+    Ok(format!(r#"set -Eeuo pipefail
+trap 'printf "Docker repository precheck failed at fixed step %s\\n" "$LINENO" >&2' ERR
 {SOURCE_SAFETY}
 test ! -e /etc/apt/sources.list.d/leepanel-docker.sources
 test ! -e /etc/apt/keyrings/leepanel-docker.gpg
@@ -343,7 +354,8 @@ chmod 700 "$TMP/gnupg"
 export GNUPGHOME="$TMP/gnupg"
 BASE=https://download.docker.com/linux/{id}
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-time 30 "$BASE/gpg" -o "$TMP/key.asc"
-FP=$(gpg --batch --show-keys --with-colons "$TMP/key.asc" | awk -F: '$1=="fpr" {{print $10;exit}}')
+gpg --batch --show-keys --with-colons "$TMP/key.asc" > "$TMP/key-metadata"
+FP=$(awk -F: '$1=="fpr" && !found {{print $10;found=1}}' "$TMP/key-metadata")
 test "$FP" = {DOCKER_KEY} || {{ echo 'Docker signing fingerprint mismatch' >&2; exit 65; }}
 gpg --batch --yes --dearmor -o "$TMP/key.gpg" "$TMP/key.asc"
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-time 30 "$BASE/dists/{code}/InRelease" -o "$TMP/InRelease"
@@ -360,8 +372,8 @@ printf 'deb [arch={arch} signed-by=%s] %s {code} stable\n' "$TMP/key.gpg" "$BASE
 OPTS=(-o "Dir::State::lists=$TMP/lists" -o "Dir::Etc::sourceparts=$TMP/sources" -o "Dir::Cache=$TMP/cache" -o Debug::NoLocking=1)
 ARGS=()
 for P in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
-  V=$(apt-cache "${{OPTS[@]}}" policy "$P" | awk '/Candidate:/ {{print $2;exit}}')
-  test -n "$V" && test "$V" != '(none)'
+  V=$(apt-cache "${{OPTS[@]}}" policy "$P" | awk '/Candidate:/ && !found {{print $2;found=1}}')
+  test -n "$V" && test "$V" != '(none)' || {{ printf 'No verified Docker APT candidate for %s\\n' "$P" >&2; exit 65; }}
   printf 'PACKAGE|%s|%s\n' "$P" "$V"
   ARGS+=("$P=$V")
 done
@@ -493,10 +505,30 @@ done
   RUNTIME=$(firewall-cmd --list-all-zones | sed 's/ (active)//;s/[[:space:]]*$//')
   PERMANENT=$(firewall-cmd --permanent --list-all-zones | sed 's/ (active)//;s/[[:space:]]*$//')
   test "$RUNTIME" = "$PERMANENT" || { echo 'Runtime and permanent firewalld rules differ; refusing a lossy rollback' >&2; exit 65; }
+  POLICIES=$(firewall-cmd --list-all-policies | sed 's/ (active)//;s/[[:space:]]*$//')
+  SAVED_POLICIES=$(firewall-cmd --permanent --list-all-policies | sed 's/ (active)//;s/[[:space:]]*$//')
+  test "$POLICIES" = "$SAVED_POLICIES" || { echo 'Runtime and permanent firewalld policies differ; refusing a lossy rollback' >&2; exit 65; }
+  for scope in '' '--permanent'; do
+    test -z "$(firewall-cmd $scope --get-ipsets)" || { echo 'IP sets require a separately verified rollback adapter' >&2; exit 65; }
+    for query in --get-all-rules --get-all-chains --get-all-passthroughs; do
+      test -z "$(firewall-cmd $scope --direct "$query")" || { echo 'Direct firewalld rules require separate rollback verification' >&2; exit 65; }
+    done
+  done
+  nft -s list tables | awk '/^table / && !(($2=="inet" || $2=="ip" || $2=="ip6") && $3=="firewalld") {bad=1} END {exit bad}' || { echo 'Independent nftables tables prevent a reliable firewalld restore' >&2; exit 65; }
+  for save in iptables-save ip6tables-save; do
+    command -v "$save" >/dev/null
+    "$save" | awk '/^-A / {bad=1} /^:/ && $1 !~ /^:(INPUT|FORWARD|OUTPUT|PREROUTING|POSTROUTING)$/ {bad=1} END {exit bad}' || { echo 'Legacy or independent iptables rules prevent a reliable firewalld restore' >&2; exit 65; }
+  done
   firewall-cmd --get-default-zone
   firewall-cmd --get-active-zones
   printf '%s\n' "$RUNTIME"
+  printf '%s\n' "$POLICIES"
+else
+  firewall-offline-cmd --get-default-zone
+  firewall-offline-cmd --list-all-zones
+  firewall-offline-cmd --list-all-policies
 fi
+ss -H -lntu
 if systemctl is-active --quiet nftables; then echo 'Independent nftables manager is active' >&2; exit 65; fi
 "#
     };
@@ -608,7 +640,7 @@ systemctl disable --now {unit}.timer
 printf 'verified\n' > "$JOB/result"
 printf 'FIREWALL_VERIFIED\n'
 "#);
-    let status=format!("cat {} 2>/dev/null || printf 'rollback_pending\\n'",q(&format!("{path}/result")));
+    let status=format!("if test -f {result}; then cat {result}; elif systemctl is-failed --quiet {unit}.service; then printf 'rollback_failed\\n'; else printf 'rollback_pending\\n'; fi",result=q(&format!("{path}/result")));
     Ok((apply,commit,status))
 }
 const WRITE_GUARD: &str = r#"
@@ -648,7 +680,8 @@ trap 'rm -rf -- "$TMP"' EXIT
 chmod 700 "$TMP"
 mkdir "$TMP/gnupg"; chmod 700 "$TMP/gnupg"; export GNUPGHOME="$TMP/gnupg"
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --max-time 30 https://download.docker.com/linux/{id}/gpg -o "$TMP/key.asc"
-FP=$(gpg --batch --show-keys --with-colons "$TMP/key.asc" | awk -F: '$1=="fpr" {{print $10;exit}}')
+gpg --batch --show-keys --with-colons "$TMP/key.asc" > "$TMP/key-metadata"
+FP=$(awk -F: '$1=="fpr" && !found {{print $10;found=1}}' "$TMP/key-metadata")
 test "$FP" = {DOCKER_KEY}
 gpg --batch --yes --dearmor -o "$TMP/key.gpg" "$TMP/key.asc"
 install -d -m 755 /etc/apt/keyrings
@@ -696,11 +729,28 @@ pub async fn execute(ctx:&WebContext,server_id:&str,operation:&str,parameters:&V
                 }
             }
         }
-        let rollback_status=match mcp::ops_remote_exec_bound(ctx,server_id,&shell(&status,true),15,identity).await {
-            Ok((out,_,0)) if out.trim()=="rolled_back"=>"rolled_back",
-            _=>"rollback_pending",
+        super::ops::report_rollback_pending(ctx)?;
+        // Recovery itself is owned by the persistent systemd timer, never by
+        // this loop. Losing this worker cannot prevent the remote rollback.
+        let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(210);
+        let mut rollback_status="rollback_pending";
+        loop {
+            if let Ok((out,_,0))=mcp::ops_remote_exec_bound(ctx,server_id,&shell(&status,true),15,identity).await {
+                match out.trim() {
+                    "rolled_back"=>{rollback_status="rolled_back";break;},
+                    "rollback_failed"=>{rollback_status="rollback_failed";break;},
+                    _=>{},
+                }
+            }
+            if tokio::time::Instant::now()>=deadline {break;}
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+        let diagnostic=match rollback_status {
+            "rolled_back"=>"Firewall verification failed; the autonomous timer restored the original configuration and boot state.",
+            "rollback_failed"=>"Firewall verification failed and the autonomous rollback service failed. Inspect the server through its console; further writes remain blocked.",
+            _=>"Firewall verification failed; recovery could not be verified. The autonomous timer owns recovery; inspect target state before further operations.",
         };
-        return Ok(RunResult{success:false,exit_code:exit,stdout:bounded(&stdout),stderr:bounded(&format!("{stderr}\nFirewall verification failed. Persistent rollback remains armed; inspect target state before further operations.")),rollback_status:rollback_status.into(),uncertain:rollback_status!="rolled_back"});
+        return Ok(RunResult{success:false,exit_code:exit,stdout:bounded(&stdout),stderr:bounded(&format!("{stderr}\n{diagnostic}")),rollback_status:rollback_status.into(),uncertain:rollback_status!="rolled_back"});
     }
     let (script,timeout)=install_script(operation,&fresh.parameters,expected_precheck)?;
     super::ops::report_progress(ctx,&format!("Running approved {operation}; package operations cannot be safely canceled once started"))?;
@@ -774,6 +824,73 @@ mod tests {
         cap["sshListenPorts"]=json!([22]);cap["firewall"]["managers"]=json!(["ufw","firewalld"]);assert!(firewall_guard(&cap,&p,"firewall.enable").is_err());
         cap["firewall"]["managers"]=json!(["ufw"]);cap["dockerInstalled"]=json!(true);assert!(firewall_guard(&cap,&p,"firewall.enable").is_err());
     }
+
+    #[cfg(unix)]
+    fn run_source_safety(source: &str, apt_dump: &str, apt_fail: bool) -> std::process::Output {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("leepanel-source-safety-{}", uuid::Uuid::new_v4()));
+        let source_dir = root.join("sources.list.d");
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(root.join("sources.list"), source).unwrap();
+
+        let apt_config = bin_dir.join("apt-config");
+        std::fs::write(
+            &apt_config,
+            "#!/bin/sh\nif [ \"${FAKE_APT_FAIL:-0}\" = 1 ]; then exit 1; fi\nprintf '%s\\n' \"$FAKE_APT_DUMP\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&apt_config, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let script = format!("set -Eeuo pipefail\n{}", SOURCE_SAFETY.replace("/etc/apt", root.to_str().unwrap()));
+        let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+        let output = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .env("PATH", path)
+            .env("FAKE_APT_DUMP", apt_dump)
+            .env("FAKE_APT_FAIL", if apt_fail { "1" } else { "0" })
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        output
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_safety_rejects_all_boolean_true_forms_and_apt_probe_failure() {
+        for source in [
+            "Types: deb\nTrusted: true\n",
+            "Types: deb\n  Trusted:\t\"TRUE\"\r\n",
+            "deb [trusted=1] https://example.invalid stable main\n",
+            "deb [allow-insecure=on] https://example.invalid stable main\n",
+            "deb [allow-weak=enable] https://example.invalid stable main\n",
+            "deb [allow-downgrade-to-insecure=enabled] https://example.invalid stable main\n",
+        ] {
+            assert!(!run_source_safety(source, "", false).status.success(), "source was accepted: {source}");
+        }
+        for apt_dump in [
+            "APT::Get::AllowUnauthenticated \"true\";",
+            "Acquire::AllowInsecureRepositories \"1\";",
+            "Acquire::AllowWeakRepositories \"on\";",
+            "Acquire::AllowDowngradeToInsecureRepositories \"enabled\";",
+        ] {
+            assert!(!run_source_safety("", apt_dump, false).status.success(), "APT setting was accepted: {apt_dump}");
+        }
+
+        for source in [
+            "Types: deb\nURIs: https://example.invalid\nSuites: stable\nComponents: main\nTrusted: false\n",
+            "deb [trusted=no signed-by=/etc/apt/keyrings/example.gpg] https://example.invalid stable main\n",
+            "deb [allow-weak=0] https://example.invalid stable main\n",
+        ] {
+            assert!(run_source_safety(source, "APT::Get::AllowUnauthenticated \"false\";", false).status.success(), "safe source was rejected: {source}");
+        }
+        assert!(run_source_safety("", "Acquire::AllowInsecureRepositories \"truthy\";", false).status.success());
+        assert!(!run_source_safety("", "", true).status.success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn generated_scripts_parse_as_bash_and_cannot_expand_literal_arguments() {

@@ -24,6 +24,14 @@ pub fn config_save(db: crate::runtime::State<'_, DbPool>, connection: Connection
     if connection.id.trim().is_empty() {
         connection.id = uuid::Uuid::new_v4().to_string();
     }
+    let config_id=connection.id.clone();
+    credentials::update_config_snapshot(&db,&config_id,|repair| {
+    if repair {
+        if connection.remember_me && (connection.password.is_none() || connection.passphrase.is_none()) {
+            return Err("Interrupted credential update: explicitly re-enter or clear both password and key passphrase, or disable remembered credentials".into());
+        }
+        credentials::store_delete(&connection.id)?;
+    }
     // 1. 凭据 → 系统钥匙串（明文绝不落库）
     //    语义：None=保持不变 | Some("")=清空 | Some(值)=覆盖（新建连接均为"覆盖"）
     if connection.remember_me {
@@ -42,8 +50,8 @@ pub fn config_save(db: crate::runtime::State<'_, DbPool>, connection: Connection
             }
         }
     } else {
-        // 取消"记住我" → 清理钥匙串残留（清理失败不阻塞保存，前端不再传 configId 不会误用）
-        let _ = credentials::store_delete(&connection.id);
+        // 取消"记住我"必须完成清理；失败时保留一致性标记并阻止自动连接。
+        credentials::store_delete(&connection.id)?;
     }
     // 1b. sudo 密码 → 系统钥匙串（权限模型 v8）
     //     仅当 auth_mode='sudo' 且 sudo_password_mode='keyring' 时保存；
@@ -58,7 +66,7 @@ pub fn config_save(db: crate::runtime::State<'_, DbPool>, connection: Connection
         }
     } else {
         // ask 模式 / 非 sudo 模式 → 清理钥匙串中的 sudo 密码（会话内按需输入仍然可用）
-        let _ = credentials::store_delete_single(&connection.id, CredKind::SudoPassword);
+        credentials::store_delete_single(&connection.id, CredKind::SudoPassword)?;
     }
     // 2. 计算最终标记（以钥匙串当前状态为准；读取失败按无凭据降级，不阻塞连接保存）
     let has_password = credentials::store_get(&connection.id, CredKind::Password).unwrap_or(None).is_some();
@@ -76,12 +84,16 @@ pub fn config_save(db: crate::runtime::State<'_, DbPool>, connection: Connection
     };
     let conn = db.lock().unwrap();
     ConfigManager::save(&conn, &db_conn)
+    })
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn config_delete(db: crate::runtime::State<'_, DbPool>, id: &str) -> Result<(), String> {
-    let conn = db.lock().unwrap();
-    ConfigManager::delete(&conn, id)
+    credentials::update_config_snapshot(&db,id,|_| {
+        {let conn = db.lock().map_err(|_|"database lock poisoned")?;
+            ConfigManager::delete(&conn, id)?;}
+        credentials::store_delete(id)
+    })
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -95,6 +107,13 @@ pub fn config_save_credentials(
     passphrase: Option<String>,
     remember_me: bool,
 ) -> Result<(), String> {
+    credentials::update_config_snapshot(&db,&id,|repair| {
+    if repair {
+        if remember_me && (password.is_none() || passphrase.is_none()) {
+            return Err("Interrupted credential update: explicitly re-enter or clear both password and key passphrase, or disable remembered credentials".into());
+        }
+        credentials::store_delete(&id)?;
+    }
     // 凭据 → 系统钥匙串（明文绝不落库；非空才写入）
     if remember_me {
         if let Some(pw) = password.as_deref().filter(|p| !p.is_empty()) {
@@ -105,10 +124,11 @@ pub fn config_save_credentials(
         }
     } else {
         // 取消"记住我" → 清理钥匙串残留
-        let _ = credentials::store_delete(&id);
+        credentials::store_delete(&id)?;
     }
     let conn = db.lock().unwrap();
     ConfigManager::save_credentials(&conn, &id, &username, &auth_type, key_path.as_deref(), password.as_deref(), passphrase.as_deref(), remember_me)
+    })
 }
 
 // ===== Settings Commands =====

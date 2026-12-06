@@ -1,10 +1,30 @@
 use std::sync::Arc;
 use crate::runtime::Emitter;
+use crate::runtime::Manager;
 use tokio::sync::Mutex as AsyncMutex;
 use crate::ssh::{self, SshManager};
 use crate::server;
 use crate::tunnel::TunnelManager;
 use crate::HostKeyPending;
+
+/// Saved secrets may only be used with the metadata they belong to. Call
+/// while holding the credential snapshot lock, before any network operation.
+pub(crate) fn require_saved_target(conn:&rusqlite::Connection,id:&str,config:&serde_json::Value)->Result<(),String> {
+    let saved=crate::config::ConfigManager::list(conn).into_iter().find(|c|c.id==id)
+        .ok_or("Saved SSH target no longer exists; reload its configuration")?;
+    let requested_key_path=config["keyPath"].as_str().filter(|s|!s.is_empty());
+    let requested_auth_type=if requested_key_path.is_some(){"key"}else{"password"};
+    if saved.host!=config["host"].as_str().unwrap_or("")
+        || u64::from(saved.port)!=config["port"].as_u64().unwrap_or(22)
+        || saved.username!=config["username"].as_str().unwrap_or("")
+        || saved.auth_type!=requested_auth_type
+        || saved.auth_mode!=config["authMode"].as_str().unwrap_or("direct_root")
+        || saved.sudo_password_mode!=config["sudoPasswordMode"].as_str().unwrap_or("ask")
+        || saved.key_path.as_deref().filter(|s|!s.is_empty())!=requested_key_path {
+        return Err("Saved SSH target changed; reload before using its stored credentials".into());
+    }
+    Ok(())
+}
 
 /// Resolve a pending first-contact host-key confirmation from the SSH handshake.
 /// The frontend shows the fingerprint dialog and calls this with `trusted`.
@@ -41,27 +61,28 @@ pub async fn ssh_connect(
     // ponytail: empty passphrase means "no passphrase" — must be None, not Some("")
     let mut passphrase = config["passphrase"].as_str().map(|s| s.to_string())
         .filter(|p| !p.is_empty());
-    // 已保存凭据：会话级未提供时，按 configId 从系统钥匙串读取（明文不进前端）
-    if let Some(cid) = config["configId"].as_str() {
-        if password.is_none() {
-            password = crate::credentials::store_get(cid, crate::credentials::CredKind::Password)?;
-        }
-        if passphrase.is_none() {
-            passphrase = crate::credentials::store_get(cid, crate::credentials::CredKind::Passphrase)?;
-        }
-    }
     let cols = config["cols"].as_u64().unwrap_or(80) as u32;
     let rows = config["rows"].as_u64().unwrap_or(24) as u32;
     // 权限模型 v8：连接模式 + sudo 密码（auth_mode='sudo' 且 sudo_password_mode='keyring' 时
     // 从系统钥匙串自动加载到会话缓存；ask 模式由前端在首次 sudo 时弹窗输入）
     let auth_mode = config["authMode"].as_str().unwrap_or("direct_root").to_string();
     let mut sudo_password: Option<String> = None;
-    if auth_mode == "sudo" {
-        if let Some(cid) = config["configId"].as_str() {
-            if config["sudoPasswordMode"].as_str().unwrap_or("ask") == "keyring" {
-                sudo_password = crate::credentials::store_get(cid, crate::credentials::CredKind::SudoPassword)?;
-            }
+    if let Some(cid)=config["configId"].as_str().filter(|id|!id.trim().is_empty()) {
+        let _snapshot=crate::credentials::config_snapshot_lock()?;
+        let db=app.state::<crate::DbPool>();
+        {let conn=db.lock().map_err(|_|"database lock poisoned")?;
+            crate::credentials::require_config_consistent(&conn,cid)?;}
+        let stored_password=if password.is_none(){crate::credentials::store_get(cid,crate::credentials::CredKind::Password)?}else{None};
+        let stored_passphrase=if passphrase.is_none(){crate::credentials::store_get(cid,crate::credentials::CredKind::Passphrase)?}else{None};
+        if auth_mode=="sudo" && config["sudoPasswordMode"].as_str().unwrap_or("ask")=="keyring" {
+            sudo_password=crate::credentials::store_get(cid,crate::credentials::CredKind::SudoPassword)?;
         }
+        if stored_password.is_some() || stored_passphrase.is_some() || sudo_password.is_some() {
+            let conn=db.lock().map_err(|_|"database lock poisoned")?;
+            require_saved_target(&conn,cid,&config)?;
+        }
+        if password.is_none(){password=stored_password;}
+        if passphrase.is_none(){passphrase=stored_passphrase;}
     }
     // ponytail: network operations without lock — only acquire briefly to insert session
     let session = SshManager::do_connect(session_id.clone(), host, port, username, password, key_path, passphrase, auth_mode, sudo_password, app.clone(), cols, rows).await?;
@@ -456,4 +477,87 @@ pub async fn save_key_to_local(app: crate::runtime::AppHandle, content: &str, fi
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&local_str, std::fs::Permissions::from_mode(0o600)); }
     Ok(local_str)
+}
+
+#[cfg(test)]
+mod saved_target_tests {
+    use super::require_saved_target;
+    use crate::config::{ConfigManager, Connection};
+    use serde_json::json;
+
+    fn fixture_db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE connections (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
+                username TEXT NOT NULL, auth_type TEXT NOT NULL, key_path TEXT, password TEXT,
+                passphrase TEXT, remember_me INTEGER NOT NULL, has_password INTEGER,
+                has_passphrase INTEGER, auth_mode TEXT NOT NULL, sudo_password_mode TEXT NOT NULL,
+                has_sudo_password INTEGER
+            )",
+        )
+        .unwrap();
+        let connection = Connection {
+            id: "server".into(),
+            name: "server".into(),
+            host: "192.0.2.10".into(),
+            port: 2222,
+            username: "ops".into(),
+            auth_type: "key".into(),
+            key_path: Some("/home/ops/id_ed25519".into()),
+            password: None,
+            passphrase: None,
+            sudo_password: None,
+            remember_me: true,
+            has_password: Some(false),
+            has_passphrase: Some(true),
+            auth_mode: "direct_root".into(),
+            sudo_password_mode: "ask".into(),
+            has_sudo_password: Some(false),
+        };
+        ConfigManager::save(&conn, &connection).unwrap();
+        conn
+    }
+
+    #[test]
+    fn stored_credentials_require_the_complete_saved_target_identity() {
+        let conn = fixture_db();
+        let request = json!({
+            "host": "192.0.2.10",
+            "port": 2222,
+            "username": "ops",
+            "keyPath": "/home/ops/id_ed25519",
+            "authMode": "direct_root",
+            "sudoPasswordMode": "ask"
+        });
+        require_saved_target(&conn, "server", &request).unwrap();
+
+        let mut changed = request.clone();
+        changed["host"] = json!("192.0.2.11");
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+
+        let mut changed = request.clone();
+        changed["port"] = json!(22);
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+
+        let mut changed = request.clone();
+        changed["username"] = json!("root");
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+
+        let mut changed = request.clone();
+        changed["authMode"] = json!("sudo");
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+
+        let mut changed = request.clone();
+        changed["sudoPasswordMode"] = json!("keyring");
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+
+        let mut changed = request.clone();
+        changed["keyPath"] = json!("/home/ops/other_key");
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+
+        let mut changed = request;
+        changed.as_object_mut().unwrap().remove("keyPath");
+        assert!(require_saved_target(&conn, "server", &changed).is_err());
+    }
 }

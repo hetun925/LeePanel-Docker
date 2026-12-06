@@ -774,6 +774,7 @@ impl SshManager {
         }
         if remember {
             if let Some(cid) = config_id {
+                let _snapshot = crate::credentials::config_snapshot_lock()?;
                 crate::credentials::store_set(&cid, crate::credentials::CredKind::SudoPassword, &password)?;
             }
         }

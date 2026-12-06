@@ -18,6 +18,7 @@ fn parse_kind(s: &str) -> Result<CredKind, String> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn credential_set(config_id: String, kind: String, secret: String) -> Result<(), String> {
     let kind = parse_kind(&kind)?;
+    let _snapshot=credentials::config_snapshot_lock()?;
     credentials::store_set(&config_id, kind, &secret)
 }
 
@@ -31,6 +32,7 @@ pub fn credential_get(config_id: String, kind: String) -> Result<Option<String>,
 /// 删除某连接在钥匙串中的全部凭据（连接删除时级联清理）。
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn credential_delete(config_id: String) -> Result<(), String> {
+    let _snapshot=credentials::config_snapshot_lock()?;
     credentials::store_delete(&config_id)
 }
 
@@ -38,6 +40,7 @@ pub fn credential_delete(config_id: String) -> Result<(), String> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn credential_delete_single(config_id: String, kind: String) -> Result<(), String> {
     let kind = parse_kind(&kind)?;
+    let _snapshot=credentials::config_snapshot_lock()?;
     credentials::store_delete_single(&config_id, kind)
 }
 

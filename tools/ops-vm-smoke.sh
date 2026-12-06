@@ -14,6 +14,13 @@ esac
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORK=$(mktemp -d "${RUNNER_TEMP:-/tmp}/leepanel-ops-vm.XXXXXXXX")
 VM_PID=''
+CONSOLE_LOG="$WORK/console.log"
+if [ -n "${OPS_VM_RESULT_DIR:-}" ]; then
+  mkdir -p "$OPS_VM_RESULT_DIR"
+  # Write boot evidence continuously, so cancellation need not run a shell trap
+  # before the following if:always artifact step can retain the diagnostics.
+  CONSOLE_LOG="$OPS_VM_RESULT_DIR/guest-boot.log"
+fi
 cleanup() {
   if [ -n "$VM_PID" ]; then kill "$VM_PID" 2>/dev/null || true; wait "$VM_PID" 2>/dev/null || true; fi
   if [ -n "${OPS_VM_RESULT_DIR:-}" ]; then
@@ -22,13 +29,23 @@ cleanup() {
     [ ! -f "$WORK/panel-sanitized.log" ] || cp "$WORK/panel-sanitized.log" "$OPS_VM_RESULT_DIR/panel-sanitized.log"
     # Only public boot diagnostics are retained. Guest userdata, keys, passwords,
     # SQLite/vault data, raw application responses and process env are excluded.
-    [ ! -f "$WORK/console.log" ] || tail -n 150 "$WORK/console.log" > "$OPS_VM_RESULT_DIR/guest-boot.log"
+    [ ! -f "$WORK/readiness-ssh.log" ] || cp "$WORK/readiness-ssh.log" "$OPS_VM_RESULT_DIR/readiness-ssh.log"
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export OPS_VM_WORKDIR="$WORK" OPS_VM_FIREWALL="$MANAGER" OPS_VM_SCENARIO="$SCENARIO"
 export OPS_VM_SERVER_BINARY="${OPS_VM_SERVER_BINARY:-$REPO/src-tauri/target/debug/leepanel-server}"
 test -x "$OPS_VM_SERVER_BINARY"
+download_image() {
+  timeout --signal=TERM --kill-after=5s 600s curl --fail --location --retry 2 \
+    --retry-max-time 540 --max-time 540 "$1" -o "$2"
+}
+download_checksums() {
+  timeout --signal=TERM --kill-after=5s 90s curl --fail --location --retry 2 \
+    --retry-max-time 60 --max-time 60 "$1" -o "$2"
+}
 
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/client-key"
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/host-key"
@@ -88,14 +105,16 @@ PY
 if [ "$OS" = ubuntu ]; then
   IMAGE=noble-server-cloudimg-amd64.img
   BASE=https://cloud-images.ubuntu.com/noble/current
-  curl --fail --location --retry 3 --max-time 600 "$BASE/$IMAGE" -o "$WORK/$IMAGE"
-  curl --fail --location --retry 3 --max-time 60 "$BASE/SHA256SUMS" -o "$WORK/checksums"
+  echo 'Downloading official Ubuntu image (10-minute transfer deadline)'
+  download_image "$BASE/$IMAGE" "$WORK/$IMAGE"
+  download_checksums "$BASE/SHA256SUMS" "$WORK/checksums"
   (cd "$WORK"; awk -v image="$IMAGE" '$2==image || $2=="*"image {print $1"  "image}' checksums | sha256sum --check --strict -)
 else
   IMAGE=debian-12-genericcloud-amd64.qcow2
   BASE=https://cloud.debian.org/images/cloud/bookworm/latest
-  curl --fail --location --retry 3 --max-time 600 "$BASE/$IMAGE" -o "$WORK/$IMAGE"
-  curl --fail --location --retry 3 --max-time 60 "$BASE/SHA512SUMS" -o "$WORK/checksums"
+  echo 'Downloading official Debian image (10-minute transfer deadline)'
+  download_image "$BASE/$IMAGE" "$WORK/$IMAGE"
+  download_checksums "$BASE/SHA512SUMS" "$WORK/checksums"
   (cd "$WORK"; awk -v image="$IMAGE" '$2==image || $2=="./"image || $2=="*"image {print $1"  "image}' checksums | sha512sum --check --strict -)
 fi
 qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/$IMAGE" "$WORK/guest.qcow2" 18G
@@ -103,20 +122,48 @@ cloud-localds "$WORK/seed.iso" "$WORK/user-data" "$WORK/meta-data"
 ACCEL=(-accel tcg -cpu max)
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ACCEL=(-enable-kvm -cpu host); fi
 qemu-system-x86_64 "${ACCEL[@]}" -machine q35 -m 3072 -smp 2 -display none \
-  -serial "file:$WORK/console.log" -monitor none \
+  -serial "file:$CONSOLE_LOG" -monitor none \
   -drive "file=$WORK/guest.qcow2,if=virtio,format=qcow2" \
   -drive "file=$WORK/seed.iso,if=virtio,format=raw,readonly=on" \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 &
 VM_PID=$!
-SSH=(ssh -i "$WORK/client-key" -p 2222 -o BatchMode=yes -o ConnectTimeout=5
+echo 'Disposable guest started; waiting for SSH and cloud-init prerequisites'
+SSH=(timeout --signal=TERM --kill-after=1s 5s ssh -i "$WORK/client-key" -p 2222 -o BatchMode=yes -o ConnectTimeout=2
      -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$WORK/known_hosts" fixture-control@127.0.0.1)
 READY=0
-for _ in $(seq 1 180); do
-  if "${SSH[@]}" 'test -f /var/lib/ops-fixture-ready && sudo -n cloud-init status --wait >/dev/null' >/dev/null 2>&1; then READY=1; break; fi
+READINESS_DEADLINE=$((SECONDS + 720))
+NEXT_DIAGNOSTIC=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$READINESS_DEADLINE" ]; do
+  if "${SSH[@]}" 'test -f /var/lib/ops-fixture-ready' > "$WORK/readiness-ssh.log" 2>&1; then
+    if "${SSH[@]}" 'sudo -n cloud-init status --wait' > "$WORK/cloud-init-status.log" 2>&1; then
+      READY=1; break
+    fi
+    echo 'Cloud-init finished with an error; refusing an incomplete fixture' >&2
+    cat "$WORK/cloud-init-status.log" >&2
+    exit 1
+  else
+    SSH_STATUS=$?
+  fi
   kill -0 "$VM_PID" 2>/dev/null || { echo 'Disposable VM exited unexpectedly' >&2; exit 1; }
+  if [ "$SECONDS" -ge "$NEXT_DIAGNOSTIC" ]; then
+    printf 'Guest process is alive; SSH readiness exit=%s (1=marker absent, 124=deadline, 255=transport/auth)\n' "$SSH_STATUS"
+    # SSH diagnostic messages contain only this fixture's loopback address,
+    # generated public host fingerprint, and failure class; no command secrets.
+    tail -n 3 "$WORK/readiness-ssh.log"
+    echo 'Latest public guest boot diagnostics:'
+    tail -n 12 "$CONSOLE_LOG"
+    if [ "$SSH_STATUS" = 1 ]; then
+      "${SSH[@]}" 'sudo -n cloud-init status --long' || true
+    fi
+    NEXT_DIAGNOSTIC=$((SECONDS + 60))
+  fi
   sleep 5
 done
-if [ "$READY" != 1 ]; then echo 'Disposable VM cloud-init did not finish' >&2; exit 1; fi
+if [ "$READY" != 1 ]; then
+  echo 'Disposable VM cloud-init did not finish' >&2
+  "${SSH[@]}" 'sudo -n cloud-init status --long; sudo -n tail -n 60 /var/log/cloud-init-output.log' || true
+  exit 1
+fi
 # Prevent background distribution maintenance changing a freshly approved hash.
 "${SSH[@]}" 'sudo -n systemctl stop apt-daily.service apt-daily-upgrade.service 2>/dev/null || true'
 echo "Running isolated $OS / $MANAGER / $SCENARIO acceptance"

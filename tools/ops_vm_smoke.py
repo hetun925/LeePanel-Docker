@@ -340,8 +340,13 @@ exit "$rc"
             self.control("touch /tmp/ops-fixture-corrupt-rollback")
         plan = self.plan("firewall.enable", {"manager": self.manager})
         self.approve(plan)
-        result = self.wait(plan, timeout=240, success=False)
-        assert result["status"] == "failed" and result["uncertain"]
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            result = self.tool("ops_plan_status", {"planId": plan["id"]})
+            if result["status"] not in ["pending_approval", "approved", "executing"]:
+                break
+            time.sleep(3)
+        assert result["status"] == "rollback_pending", self.safe(json.dumps(result))
         assert result["rollbackStatus"] == "rollback_pending"
         jobs = self.control("sudo -n find /var/lib/leepanel-ops -mindepth 1 -maxdepth 1 -type d").stdout.splitlines()
         assert len(jobs) == 1
@@ -350,7 +355,10 @@ exit "$rc"
         unit = "leepanel-rollback-" + job.rsplit("/", 1)[1]
         timer = self.control("sudo -n systemctl cat " + unit + ".timer").stdout
         assert "Persistent=true" in timer and "OnCalendar=" in timer
+        assert self.control("sudo -n systemctl is-active " + unit + ".timer").stdout.strip() == "active"
         self.record("failed independent SSH verification leaves a persistent autonomous rollback timer armed")
+        self.plan("package.refresh", {}, expect_error=True)
+        self.record("pending autonomous rollback holds the lease and prevents another write plan")
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
             state = self.control("sudo -n systemctl show " + unit + ".service -p Result --value").stdout.strip()
@@ -364,17 +372,26 @@ exit "$rc"
             time.sleep(3)
         else:
             raise AssertionError("The autonomous rollback service did not reach the expected outcome")
+        result = self.wait(plan, timeout=45, success=False)
         if self.scenario == "rollback-failure":
             assert state == "exit-code"
             assert self.control("sudo -n test -e " + job + "/result; printf %s $?" ).stdout.strip() == "1"
+            assert result["status"] == "failed" and result["uncertain"]
+            assert result["rollbackStatus"] == "rollback_failed"
             self.record("corrupted backup is rejected and automatic rollback failure remains unresolved")
+            self.plan("package.refresh", {}, expect_error=True)
+            self.record("unknown outcome retains the execution lease and prevents automatic retry")
         else:
             assert "Status: inactive" in self.control("sudo -n ufw status").stdout
             assert self.control("sudo -n systemctl is-enabled ufw || true").stdout.strip() == "disabled"
             assert self.control("sudo -n stat -c '%U %a' " + job).stdout.strip() == "root 700"
+            assert result["status"] == "rolled_back" and not result["uncertain"]
+            assert result["rollbackStatus"] == "rolled_back"
             self.record("timer restores the original inactive firewall configuration and disabled boot state")
-        self.plan("package.refresh", {}, expect_error=True)
-        self.record("unknown outcome retains the execution lease and prevents automatic retry")
+            recovery = self.plan("package.refresh", {})
+            assert recovery["status"] == "pending_approval"
+            self.tool("ops_cancel_plan", {"planId": recovery["id"]})
+            self.record("verified rollback is persisted and a new operation still requires a new approval")
 
     def run(self):
         try:

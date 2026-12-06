@@ -1147,6 +1147,7 @@ pub(crate) fn ops_token_active_conn(conn: &crate::db::SqliteConn, token_id: &str
 }
 
 pub(crate) fn ops_identity_conn(conn: &crate::db::SqliteConn, server_id: &str) -> Result<Value, String> {
+    credentials::require_config_consistent(conn,server_id)?;
     let connection = ConfigManager::list(conn).into_iter().find(|c| c.id == server_id).ok_or("server not found")?;
     let endpoint = crate::db::KnownHostsManager::endpoint(&connection.host, connection.port);
     let mut stmt = conn.prepare("SELECT key_type,fingerprint FROM known_hosts WHERE host=?1 ORDER BY key_type")
@@ -1174,19 +1175,21 @@ pub(crate) async fn ops_remote_exec(ctx: &WebContext, server_id: &str, command: 
 /// adapter's explicit `sudo -n`, never the legacy password wrapper.
 pub(crate) async fn ops_remote_exec_bound(ctx: &WebContext, server_id: &str, command: &str, timeout: u64, expected_identity: &Value) -> Result<(String,String,i32),String> {
     super::ops::recheck_dispatch(ctx)?;
-    let connection = {
+    let (connection,password,passphrase,key_path) = {
+        let _snapshot=credentials::config_snapshot_lock()?;
         // Read the identity and connection under the same lock so a concurrent
         // edit cannot redirect the credentials between these two reads.
-        let conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
-        if ops_identity_conn(&conn, server_id)? != *expected_identity {
-            return Err("server identity changed; create a new plan".into());
-        }
-        ConfigManager::list(&conn).into_iter().find(|c| c.id == server_id)
-            .ok_or("server not found")?
+        let connection={let conn = ctx.db.lock().map_err(|_| "database lock poisoned")?;
+            if ops_identity_conn(&conn, server_id)? != *expected_identity {
+                return Err("server identity changed; create a new plan".into());
+            }
+            ConfigManager::list(&conn).into_iter().find(|c| c.id == server_id)
+                .ok_or("server not found")?};
+        let password = credentials::store_get(server_id, CredKind::Password)?;
+        let passphrase = credentials::store_get(server_id, CredKind::Passphrase)?;
+        let key_path = resolve_key_path(ctx, &connection)?;
+        (connection,password,passphrase,key_path)
     };
-    let password = credentials::store_get(server_id, CredKind::Password)?;
-    let passphrase = credentials::store_get(server_id, CredKind::Passphrase)?;
-    let key_path = resolve_key_path(ctx, &connection)?;
     let session_id = format!("ops-{}", uuid::Uuid::new_v4());
     let pins = expected_identity["hostKeys"].as_array().ok_or("Missing pinned host keys")?.iter()
         .filter_map(|k| k["fingerprint"].as_str().map(str::to_owned)).collect::<Vec<_>>();
@@ -1235,9 +1238,18 @@ async fn connect_server(ctx: &WebContext, connection: &Connection) -> Result<Str
     if connection.auth_mode == "sudo" {
         return Err("MCP execution is disabled for sudo-mode connections in this phase; use a dedicated non-root account with an explicit command allowlist.".into());
     }
-    let password = credentials::store_get(&connection.id, CredKind::Password)?;
-    let passphrase = credentials::store_get(&connection.id, CredKind::Passphrase)?;
-    let key_path = resolve_key_path(ctx, connection)?;
+    let (password,passphrase,key_path)={
+        let _snapshot=credentials::config_snapshot_lock()?;
+        {let conn=ctx.db.lock().map_err(|_|"database lock poisoned")?;
+            credentials::require_config_consistent(&conn,&connection.id)?;
+            let current=ConfigManager::list(&conn).into_iter().find(|c|c.id==connection.id).ok_or("server not found")?;
+            if current.host!=connection.host || current.port!=connection.port || current.username!=connection.username
+                || current.auth_type!=connection.auth_type || current.auth_mode!=connection.auth_mode || current.key_path!=connection.key_path {
+                return Err("Target server configuration changed; retry using its current authorization".into());
+            }
+        }
+        (credentials::store_get(&connection.id, CredKind::Password)?,credentials::store_get(&connection.id, CredKind::Passphrase)?,resolve_key_path(ctx, connection)?)
+    };
     let session_id = format!("mcp-{}", uuid::Uuid::new_v4());
     let app = ctx.app.clone();
     let sid = session_id.clone();

@@ -24,3 +24,8 @@ c784901122079b92bd47013829aa96c0b7618bff:src-tauri/src/server.rs:private-key:978
 src-tauri/src/ssl_cert.rs:private-key:699
 src-tauri/src/ssl_cert.rs:private-key:1419
 src-tauri/src/server.rs:private-key:9997
+
+# Source-directory scan of the reviewed RFC 6455 smoke-test handshake nonce.
+# It is a public protocol sample, not a credential.
+.github/workflows/image-smoke.yml:generic-api-key:97
+.github/workflows/docker-publish.yml:generic-api-key:343
