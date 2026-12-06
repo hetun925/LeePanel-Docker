@@ -17,7 +17,7 @@ export default function OpsManagementPanel({ servers, tokens, language, desktopR
   const status = (plan: OpsPlan) => statusLabels[plan.status]?.[zh ? 0 : 1] || plan.status
   const [view, setView] = useState<View>('overview')
   const [data, setData] = useState<OpsOverview | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(!desktopRuntime)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)

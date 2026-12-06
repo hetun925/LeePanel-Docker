@@ -1,92 +1,93 @@
-# AI 运维管理阶段进度与验收
+# AI 运维管理模式：进度与验收
 
-日期：2026-12-05–06（Asia/Shanghai）。本次为源码开发。
+更新日期：2026-12-06（Asia/Shanghai）。候选版本 **v1.0.30**，分支 `feature/ai-management-mode`。用户已追加授权完成剩余开发、推送 GitHub 及发布 GHCR；生产 NAS/VPS 写操作不在本次执行范围。
 
-## 阶段结论
+## 当前结论
 
-当前交付范围为 **阶段 A：现有功能审计与优先安全整改**。发现的重大问题触发任务说明“如果遇到重大安全问题、数据库不兼容或需要改变 SSH 凭据机制，暂停相关部分并报告”的要求。阶段 B–E 的新权限、计划、审批执行和运维适配器暂未接入；不得把此分支称为已完成 AI 运维管理产品。
+阶段 A 的审计与安全整改已完成，历史结论封存于[阶段 A 快照](AI-MANAGEMENT-STAGE-A-SNAPSHOT.zh-CN.md)。阶段 B 权限/持久计划/审批、阶段 C 软件与 Docker 安装、阶段 D 防火墙与服务维护已接入源码；阶段 E 的最终源码、浏览器、隔离 Linux 及发布验证正在进行。**候选版本尚不能据此视为已发布或全部实机验收通过。**
 
-仓库从 GitHub 最新 main 克隆，基础 SHA `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7`。初始工作树干净，建立 `feature/ai-management-mode`，没有覆盖旧分支或改历史。package.json / Cargo.toml 均为 `1.0.29`；只读访问公开 `/healthz` 返回 `{"service":"leepanel-web","status":"ok","version":"1.0.29"}`。线上服务未变更。
+原始 main 基础 SHA 为 `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7`（v1.0.29）。阶段 A 已推送提交 `869d83eda1a5f32ab257e5c8450146f5f505eb7a`、`3ebd6bcb4fd2c2d66405eb9c80a2f5546a45a9a4`、`ccef5ec5fddc35659e77032668788318663dd15b`。本次发布所用 main/功能提交、Actions run、GHCR digest 须在实际验证后补录。
 
-## 功能矩阵与缺陷
+## 已实现的范围
 
-七个检查维度及逐项状态见：
+| 阶段 | 源码状态 | 验证状态 |
+|---|---|---|
+| A：原功能审计与安全修复 | 已完成，保留七维矩阵及历史证据 | 阶段 A Linux 151、Windows 147、前端 64 项通过；仅适用于当时提交 |
+| B：管理授权与审批执行 | 默认关闭、独立 Token/服务器授权、持久计划、Web 批准、后台执行、审计及防重放已实现 | 当前 Windows 专项通过；最终完整测试待补录 |
+| C：APT 与 Docker | 固定版本、来源与签名预检查、sudo -n、锁/磁盘检查、结果诊断已实现 | 隔离 Ubuntu/Debian 实际安装待工作流结果 |
+| D：防火墙与服务 | UFW/firewalld、持久回滚、独立新 SSH、闭集 systemd 服务已实现 | 正常/回滚/回滚失败的隔离 VM 验证待结果 |
+| E：多系统与发布 | 测试、前端浏览器及临时 VM 流程已准备；版本设为 1.0.30 | GHCR、Compose、真实 fnOS、三官方客户端均不能提前记通过 |
 
-- [SSH / 终端 / SFTP](ai-management-audit-ssh-sftp.md)
-- [Docker / 软件 / 防火墙 / 系统管理](ai-management-audit-system.md)
-- [AI / MCP / 授权 / 数据库 / CI](ai-management-audit-mcp.md)
+新执行器的远程写目标仅登记 Ubuntu 24.04 amd64、Debian 12 amd64。其他版本及远程 arm64 拒绝写入。面板容器的 amd64/arm64 构建另行 Smoke 验证，不代表远程 arm64 运维受支持。
 
-修复重点为：chmod、嵌套 Shell、Docker pull/commit/export/run/mirror、站点日志日期/域名的参数注入；输入前导 option；上传分块重试重复追加；文件预览全量读入；多个输出捕获无限增长；无退出状态和非零退出码误报成功；firewalld 状态误判；MCP 重复 JSON 字段、旧授权快照、握手期间审批策略收紧竞态及无用 sudo 密码读取；SQLite 非事务迁移与每次启动重复重建连接表。
+同一 Token 可管理多台服务器，每台分别配置 4 个管理工具、7 项操作、风险上限、有效期和 `allowPlan`。MCP 只能检测、提计划、查状态、取消未执行计划；批准只能来自通过 session/CSRF/Origin 校验的 Web 管理员。参数及预检查哈希、事务单次消费、服务器唯一租约、权限代次和握手后的重新检查共同防止重放及旧授权继续执行。
 
-本分支 Web 后端在 SSH 访问前拒绝旧 Docker 安装/卸载（含内建/自定义已知 Docker 包替代入口）及防火墙写操作，返回具体暂停原因。因为旧安装器包含远程脚本执行/用户组变更，旧防火墙没有可靠回滚和新 SSH 验证。读操作仍可用；桌面旧实现保留但不宣称已安全验证。没有删除现有 Token 或多服务器授权。
+7 项操作为 `package.install`、`package.refresh`、`docker.install`、`firewall.rule.add`、`firewall.enable`、`service.restart`、`service.reload`。服务限 nginx、apache2、cron、rsyslog。未开放任意 Shell、软件卸载、关键服务、修改 SSH、用户/认证、路由或数据删除。旧危险 Web Docker 安装/卸载和旧防火墙写入口保持拒绝。
 
-## 数据库整改与回滚说明
+fnOS 检测优先，全部新 ops 写入拒绝；Docker 状态只读检测已实现但**未做真实 fnOS 验证**。已有 Docker/容器运行时目标的防火墙写入也拒绝，等待独立验证其规则集交互。
 
-仍为 schema 10，无新增 ops 表，不改凭据格式或密钥。所有初始化 DDL、旧列迁移和版本记录位于同一个 `BEGIN IMMEDIATE` 事务，任何错误回滚；禁止静默忽略 ALTER 错误或降级未知版本。v10 使用 bundled SQLite 的 DROP COLUMN 移除旧 2FA 标记，保留其他列/索引/触发器；不再每次启动重新创建旧列再重建 connections。旧 sites 表作为历史数据保留。
+## 数据、主机信任与恢复
 
-发现历史残留 `connections_tfa_v10` 时拒绝启动并保留两表，要求人工审查/恢复可信备份，不猜测应该覆盖哪张表。生产升级前仍须冷备份整个 `/data`（包含数据库与原 master.key），先在隔离副本运行并检查连接数、密钥引用、凭据解密和权限，再进行经授权的部署。回滚先停止服务并保留失败副本，恢复匹配版本的完整冷备份；不要把数据库文件覆盖到运行中的 WAL 数据库，不替换生成新 master.key。
+旧全局 schema 仍为 10；新增 ops 独立 schema 版本 1，以事务创建 `ops_config`、`ops_grants`、`ops_plans`、`ops_audit`。默认禁用，不修改已有 SSH 凭据机制、服务器授权或 `master.key`。测试包含幂等、异常版本、迁移失败回滚、跨数据库连接并发批准、重启和备份恢复。
 
-新增测试覆盖旧 v0/v9 数据、v10 重启幂等、额外列/索引/触发器保留、中途 DDL 失败事务回滚、残留旧表安全停止、异常/未来版本拒绝、冷备份副本重新升级、key 文件字节不变。夹具里的 vault 内容为不透明测试值；不等同生产凭据真实解密或 NAS 升级演练。
+SSH 主机信任现在按主机与端口绑定。旧 host-only 记录保留，但不自动作为 `[host]:port` 的信任。升级后首次使用该目标须在 Web 终端核对、确认准确端点的指纹；自动运维不会接受未知指纹。主机身份变化后旧授权失效，编辑其他服务器授权不会隐式重新信任该目标。
 
-## 测试记录
+停止服务后备份整个 `/data`，同时保留数据库、原 `master.key`、SSH 密钥文件和其他数据。回滚恢复匹配版本的完整冷备份；不要只复制运行中的 db，也不要用新生成密钥替换原密钥。数据库测试夹具及临时容器恢复证据不等于生产 NAS 恢复演练。
 
-| 检查 | 本次结果 |
+重启不重跑任务：approved 取消；executing 或回滚待确认状态转为失败/不确定并保留写租约。远程超时、SSH 中断或无法确认回滚结果时也保留阻断。必须人工检查远程任务、dpkg、服务/防火墙及回滚文件后恢复；没有绕过不确定状态的自动重试按钮。
+
+防火墙验证失败而定时器仍待执行时，状态持久化为 `rollback_pending`，后台继续观察独立回滚任务；观察到恢复后收尾为 `rolled_back`，回滚失败或无法观察则保留失败/不确定结果和写阻断。这一路径仍须以隔离故障 VM 的最终结果验证。
+
+## 测试与发布证据
+
+| 检查 | 当前记录 |
 |---|---|
-| `npx tsc --noEmit` | 通过 |
-| `npm test` | 7 个文件，64 项通过 |
-| `npm run build` | 通过；已有 bundle 大小与混合动态导入警告 |
-| `npm run build:web` | 通过；同类已有警告 |
-| `cargo check --locked --no-default-features --features web` | Windows GNU、Linux CI 均通过；本机使用便携 MinGW 与工作区 TMPDIR，5 个既有 warning |
-| `cargo test --locked --no-default-features --features web` | 最终源码 Linux 151 passed / 0 failed，Windows 147 passed / 0 failed；两端 main/server/doc targets 均通过。Linux 多出的 4 项为 Unix Shell 回归。Windows GNU 默认链接遇到 `export ordinal too large`，仅本进程增加 `RUSTFLAGS=-C link-arg=-Wl,--exclude-all-symbols` 后解决；没有修改项目或全局配置，也没有用 `--lib` 替代 |
-| Gitleaks 8.30.1 历史 | 源码提交 `3ebd6bc` 的 389 个提交 / 约 5.66 MB，通过；忽略已有逐指纹审查项 |
-| Gitleaks Rust 工作区目录 | 最终约 1.31 MB，通过；3 个原有 PEM 类型判断/非密钥夹具使用精确路径+行号排除并记录在 `.gitleaksignore` |
-| `git diff --check` | 最终源码与 main 基础的完整差异通过 |
-| Linux 源码 CI | 最终源码 `3ebd6bc` 的[完整运行 47594867629](https://github.com/hetun925/LeePanel-Docker/actions/runs/47594867629)全部通过：类型检查、前端 64 项、两种构建、Cargo check、完整 Cargo test 151 项、历史 Gitleaks、diff 检查。首轮 869d83e 的[运行 47593947225](https://github.com/hetun925/LeePanel-Docker/actions/runs/47593947225)亦通过 |
-| Docker 镜像 / Compose Smoke | 未执行，按要求留到后续发布阶段 |
-| 真实 Ubuntu/Debian / fnOS / 外部 AI 客户端 | 全部未验证 |
+| `npx tsc --noEmit` | 当前前端已通过；最终提交 CI 待补录 |
+| `npm test` | 当前 74 项通过；最终提交 CI 待补录 |
+| `npm run build` / `npm run build:web` | 当前构建已通过；已有 bundle 体积及混合动态导入警告；最终提交复验待补录 |
+| `cargo check --locked --no-default-features --features web` | 当前 Web 源码通过；最终提交 CI 待补录 |
+| 完整 `cargo test --locked --no-default-features --features web` | 本轮中间源码 Windows 168 项通过；随后新回归及最终工作树完整复验待补录，不沿用旧计数代表最终提交 |
+| ops 引擎专项 | 15 passed / 0 failed，含准备期授权重检、只读请求审计、能力授权交集；日志 `D:\chatgpt\leepanel-ops-engine-tests.log` |
+| 浏览器布局/交互 | 真实浏览器临时夹具检验进行中，不等同真实远程运维 |
+| Ubuntu 24.04 / Debian 12 systemd VM | `.github/workflows/ops-linux-acceptance.yml` 已准备；Ubuntu UFW、Debian firewalld、自动回滚及回滚失败 4 项 VM 作业结果待补录 |
+| Gitleaks | 阶段 A 已通过；v1.0.30 最终历史及目录扫描待补录 |
+| `git diff --check` | 最终完整差异待复验 |
+| GHCR amd64/arm64 Image Smoke、Compose Smoke | v1.0.30 尚未运行，不沿用历史镜像结果 |
+| 真实 fnOS | 未验证，写入拒绝；模拟识别/权限测试不能替代真机 |
+| Antigravity / Claude Code / Codex | 三种官方原生客户端均未验证；HTTP/JSON-RPC 成功不能替代客户端验收 |
 
-新增 CI 仅测试源码，不构建镜像、不使用 GHCR 写权限、不升级容器。现有发布工作流已核对：新功能分支不会触发旧 AI 预览镜像发布；Docker 生产发布须 main 手动 dispatch；桌面 Release 工作流须手动触发。本次不触发这些发布任务。
+本机 GNU 链接采用便携 MinGW、工作区 TMP/TEMP 及仅进程内 `RUSTFLAGS=-C link-arg=-Wl,--exclude-all-symbols`，不修改全局环境。专项筛选测试只用于定位问题，不能替代完整 Cargo 测试。
 
-MCP 审批收紧的真实 loopback HTTP/SSH 在途回归、SFTP 二进制分块重试与会话隔离、Docker 非零/缺失退出状态、6 项磁盘数据库迁移/重启/失败回滚/备份恢复夹具，以及 4 项 Unix Shell 回归均包含在 Linux 151 项中。这里的真实协议及文件夹具不代表 Ubuntu/Debian 运维操作、fnOS 或生产凭据恢复已验证。本地完整日志保存在工作区外的 `D:\chatgpt\leepanel-cargo-test-local-verified.log`，Linux 日志可从上述 Actions 链接查看。
-
-## 对最终交付 20 项要求的逐项答复
+## 用户要求的 20 项交付记录
 
 | 项 | 当前结果 |
 |---|---|
-| 1. main 基础 SHA | `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7` |
-| 2. Web 验收矩阵 | 三份分项报告，明确实现、部分实现、未接线与未验证 |
-| 3. 原有 Bug | 已修复的安全/稳定性问题及剩余缺陷见上文与分项报告 |
-| 4. 新管理权限 | 尚未实现；保留并加固现有 Token/服务器/工具授权 |
-| 5. 新 MCP 工具与 Schema | 未开放；[后续契约](AI-MANAGEMENT-DESIGN.zh-CN.md)明确标注为设计 |
-| 6. 审批与防重放 | 加固原 MCP 一次性审批；新后台审批执行器未实现 |
-| 7. 软件安装系统 | 新受控 APT 适配器未实现；旧人工软件模块有未整改阻断项 |
-| 8. Docker 安装系统 | 新适配器未实现；旧 Web 安装/卸载安全暂停 |
-| 9. 防火墙支持 | 现有 UFW/firewalld/iptables 查询部分实现；Web 写入暂停；nftables 未实现 |
-| 10. fnOS | 本次未验证；没有适配器，不宣称可安全写入 |
-| 11. sudo | 现有 MCP 拒绝 sudo 模式，移除无用密码读取；新 sudo -n 预检未实现 |
-| 12. 自动回滚/防断连 | 未实现，故防火墙写入保持暂停 |
-| 13. 文件清单 | 下文列出 |
-| 14. 数据库 | 修复旧 schema10 原子性与幂等，不新增表或改加密机制 |
-| 15. 完整测试 | 上表；未运行的项目不计通过 |
-| 16. Gitleaks | 上表；最终源码提交历史和源码目录均通过 |
-| 17. 未完成/未验证 | 阶段 B–E 全部；Linux/fnOS/三种客户端/生产升级均未验证 |
-| 18. 分支与提交 | [feature/ai-management-mode](https://github.com/hetun925/LeePanel-Docker/tree/feature/ai-management-mode)；最终源码提交 [`3ebd6bcb4fd2c2d66405eb9c80a2f5546a45a9a4`](https://github.com/hetun925/LeePanel-Docker/commit/3ebd6bcb4fd2c2d66405eb9c80a2f5546a45a9a4)，之后仅补充验收文档；不代表可发布 |
-| 19. 合并条件 | **未达到**整项任务合并验收条件，须用户审查且完成剩余安全与实机验证 |
-| 20. NAS 后续 | 当前不更新。待独立发布授权后，先冷备份与隔离恢复验收，再按固定版本/digest 更新，并验证密钥解密、只读根、非 root、登录、MCP 多服务器权限和恢复；不能在生产机测试防火墙或安装 Docker |
+| 1. main 基础 | 原始基础 `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7`；发布前再次核对 main 并记录最终 SHA |
+| 2. 实际 Web 矩阵 | [最新功能状态](FEATURE-STATUS.zh-CN.md)及三份阶段 A 七维审计；按证据区分实现、模拟、实机、未验证 |
+| 3. 原有 Bug | 阶段 A 修参数注入、分块重试、无限输出、退出码/错误语义、授权竞态、事务迁移；本轮补端口信任、准备期重检和授权编辑隔离 |
+| 4. 新权限 | 独立 Token/服务器/工具/操作/风险/有效期授权，默认关闭和只读；不删除既有多服务器授权 |
+| 5. 新工具与 Schema | 4 个 ops MCP 工具及严格参数见[实现契约](AI-MANAGEMENT-DESIGN.zh-CN.md)；不提供 MCP 批准/执行 |
+| 6. 审批与防重放 | 完整身份/参数/预检查哈希、Web 人工批准、限时、事务单次消费、并发租约、撤销/停用/变更重检 |
+| 7. 软件支持 | Ubuntu 24.04 amd64、Debian 12 amd64 的 APT 固定版本安装与索引刷新；实际 VM 结果待补录 |
+| 8. Docker 支持 | 同上；官方签名、冻结版本、拒绝已有运行时及 fnOS，不改组不运行容器；实际 VM 结果待补录 |
+| 9. 防火墙支持 | UFW/firewalld 添加 TCP/UDP 来源 CIDR 允许规则、启用；已有 Docker 或歧义管理器拒绝；真实 VM 结果待补录 |
+| 10. fnOS 结果 | 识别与拒写已实现，真实 fnOS 兼容性未验证；不宣称可安装/替换其 Docker |
+| 11. sudo 与失败 | 原 SSH 用户；非 root 仅 sudo -n，无权限拒绝，不读取/保存 sudo 密码，不修改组；部分包变更如实记录 |
+| 12. 自动回滚 | 备份、持久 systemd 定时器、决策锁、实际 SSH 端口及第二连接已实现；成功/失败故障 VM 证据待补录 |
+| 13. 文件清单 | 见下节；最终以提交 diff 为准 |
+| 14. 数据库 | 旧 schema10 保持，独立 ops schema1 增量事务；旧配置及原密钥保留 |
+| 15. 完整测试 | 上表；最终提交结果必须补齐，不能用中间版本或专项替代 |
+| 16. Gitleaks | 阶段 A 历史/目录通过；最终候选复验待补录 |
+| 17. 未完成/未验证 | 真实 fnOS、三个官方客户端、生产升级/恢复、远程 arm64/其他系统、已有 Docker 环境防火墙等未验证或拒绝开放 |
+| 18. 分支与提交 | [功能分支](https://github.com/hetun925/LeePanel-Docker/tree/feature/ai-management-mode)；本轮最终 commit 待推送后补录 |
+| 19. 合并/发布条件 | 最终源码、安全扫描、隔离 Linux 和发布 Smoke 尚需结果；当前不记为已达到全部验收条件 |
+| 20. NAS 更新 | 固定候选代码 `v1.0.30`，尚待发布成功确认；完整 `/data` 冷备份后按[发布与 NAS 指南](AI-MANAGEMENT-RELEASE-v1.0.30.zh-CN.md)更新和验收 |
 
-## 文件清单
+## 变更文件
 
-- `src-tauri/src/ssh.rs`、`commands/ssh.rs`、`web/transfer.rs`：文件操作与传输安全整改。
-- `src-tauri/src/server.rs`、`permissions.rs`、`commands/server.rs`、`commands/server_ops.rs`：管理命令参数、退出状态、输出限额及 Web 安全暂停。
-- `src-tauri/src/web/mcp.rs`：严格解码、授权重检、claimed → used 一次性执行边界、结果语义及回归。
-- `src-tauri/src/web/integration_tests.rs`：真实 loopback HTTP/SSH2/SFTP 分块重试与越权、Docker 缺失/失败/成功退出状态回归；远程操作由测试实现模拟，不是实际 Linux Docker 验收。
-- `src-tauri/src/db.rs`、新增 `db_migration_tests.rs`：事务迁移、幂等与故障恢复测试。
-- `.github/workflows/ai-management-checks.yml`：源码测试，不发布镜像。
-- `.gitleaksignore`：原有非密钥 PEM 检测文本的精确目录扫描指纹。
-- `docs/ai-management-audit-{ssh-sftp,system,mcp}.md`：完整功能矩阵与问题清单。
-- `docs/AI-MANAGEMENT-DESIGN.zh-CN.md`、本文件：后续契约及阶段报告。
-- `docs/FEATURE-STATUS.zh-CN.md`、`docs/TEST-REPORT.zh-CN.md`：本次审计入口与历史报告边界。
+- 后端：新增 `src-tauri/src/web/ops.rs`、`ops_adapter.rs`；修改 `web/mod.rs`、`api.rs`、`mcp.rs`、`sessions.rs`、`integration_tests.rs`、`ssh.rs`、`db.rs`、`commands/config.rs`。
+- 前端：新增 `OpsManagementPanel.tsx/.css`、`src/lib/ops.ts`、`tests/ops-management.test.tsx`；修改 `AiTerminalPanel.tsx`、AI 终端说明及必要版本展示。
+- 验证：新增 `tools/ops-vm-smoke.sh`、`tools/ops_vm_smoke.py`、`.github/workflows/ops-linux-acceptance.yml`；完整差异以最终提交为准。
+- 文档：本报告、实现契约、功能与测试入口、阶段 A 快照、v1.0.30 发布说明、CHANGELOG；版本元数据同步为 1.0.30。
 
-## 下一阶段阻断项
-
-主机信任缺端口维度，需要兼容迁移设计与审查；旧软件执行器存在共享固定临时脚本/日志、并发覆盖与失败掩盖；Web 下载全量 Blob、暂停控制未接线、刷新后续传缺失；现有超时不能证明远端进程结束；MCP 状态/审计依赖单进程 JSON 存储，不是新事务化任务系统。上述问题及隔离测试机缺失必须明确解决后，才能按后续契约开放新的 AI 写操作。
+现有逐项审计矩阵：[SSH/SFTP](ai-management-audit-ssh-sftp.md)、[Docker/软件/系统](ai-management-audit-system.md)、[AI/MCP/迁移](ai-management-audit-mcp.md)。它们是阶段 A 时点证据，新执行器的状态由本报告和最新功能表覆盖。
