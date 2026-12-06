@@ -23,4 +23,4 @@ c784901122079b92bd47013829aa96c0b7618bff:src-tauri/src/server.rs:private-key:978
 # No private key bytes occur here; exact rule/file/line exclusions only.
 src-tauri/src/ssl_cert.rs:private-key:699
 src-tauri/src/ssl_cert.rs:private-key:1419
-src-tauri/src/server.rs:private-key:9881
+src-tauri/src/server.rs:private-key:9997

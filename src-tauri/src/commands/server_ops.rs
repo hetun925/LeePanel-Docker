@@ -31,7 +31,7 @@ mod legacy_safety_hold_tests {
     use std::sync::Mutex;
 
     #[tokio::test]
-    async fn unsafe_legacy_writes_fail_before_looking_up_or_connecting_ssh() {
+    async fn unsafe_legacy_writes_and_invalid_log_inputs_fail_before_ssh_lookup() {
         // Deliberately no SSH session or database schema. Reaching either would
         // produce a different error; all paths must stop at the safety hold.
         let db = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
@@ -58,6 +58,16 @@ mod legacy_safety_hold_tests {
         for service in ["nginx;id", "$(id)", "--all"] {
             let error = crate::commands::server::server_get_service_info(app.state(), sid, service).await.unwrap_err();
             assert!(error.contains("Invalid service name"), "{error}");
+        }
+        for invalid in ["2024-01-01T00:00';id;#", "2024-01-01T00:00\n", "2023-02-29T00:00"] {
+            let error = server_read_site_log(app.state(), sid, "/var/log/nginx/access.log", 100, Some(invalid), None).await.unwrap_err();
+            assert!(error.contains("Invalid site log date"), "{error}");
+            let error = server_read_site_log(app.state(), sid, "/var/log/nginx/access.log", 100, None, Some(invalid)).await.unwrap_err();
+            assert!(error.contains("Invalid site log date"), "{error}");
+        }
+        for domain in ["$(id)", "example.com\";id;#", "example.com\n"] {
+            let error = server_get_site_logs(app.state(), sid, domain).await.unwrap_err();
+            assert!(error.contains("Invalid domain"), "{error}");
         }
     }
 }
@@ -727,6 +737,7 @@ pub async fn server_get_site_logs(
     session_id: &str,
     domain: &str,
 ) -> Result<Vec<SiteLogInfo>, String> {
+    crate::permissions::validate_domain(domain)?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
@@ -743,6 +754,7 @@ pub async fn server_read_site_log(
     date_from: Option<&str>,
     date_to: Option<&str>,
 ) -> Result<String, String> {
+    server::normalize_site_log_date_range(date_from, date_to)?;
     let mgr = ssh_mgr.lock().await;
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();

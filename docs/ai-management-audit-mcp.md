@@ -1,27 +1,27 @@
 # 阶段 A：AI / MCP、权限及持久化审计
 
-审计日期：2026-12-05。基础：`main` / `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7`，版本 `1.0.29`。本报告描述实际代码；本次未连接生产服务器。真实 Ubuntu/Debian、fnOS，以及 Codex / Claude Code / Antigravity 官方客户端均**未验证**。Rust 内置的 loopback russh 测试服务可验证 SSH 协议链路，但不能替代真实 Linux 系统测试。
+审计日期：2026-12-05–06。基础：`main` / `7d08a8e28413ec8639e3e2b5a83df76d4e241aa7`，版本 `1.0.29`。本报告描述实际代码；本次未连接生产服务器。真实 Ubuntu/Debian、fnOS，以及 Codex / Claude Code / Antigravity 官方客户端均**未验证**。Rust 内置的 loopback russh 测试服务可验证 SSH 协议链路，但不能替代真实 Linux 系统测试。
 
 ## 功能验收矩阵
 
 所有下列项目的真实 Linux、fnOS 列均为“未验证”。“有测试”表示代码存在，实际通过结果以本阶段汇总测试报告为准。
 
-| 功能 | React 页面/交互 | Rust 实现 | Web 分发 | 后端权限 | 自动化覆盖 | 判定 |
-|---|---|---|---|---|---|---|
-| MCP 初始化、ping、工具发现 | AI 终端提供连接配置 | `web/mcp.rs::handler/tools_list` | `/api/mcp` POST | Bearer、Origin、限流 | MCP HTTP / russh 集成测试；缺官方客户端验收 | 已实现但外部客户端未验证 |
-| Token 创建、撤销、失效 | `AiTerminalPanel` 创建/撤销 | 哈希存储、30 天默认 TTL、随机 32 字节 | `ai_terminal_create_token/revoke_token` | 管理员会话、CSRF、Origin | Token 拒绝/过期/撤销回归 | 已实现但真实部署未验证 |
-| 同一 Token 授权多台服务器 | 授权编辑列表 | `McpAuthorization` 一 Token 多记录 | `ai_terminal_authorizations_get/set` | Token + serverId + tool + expiresAt | 新增多服务器独立工具授权回归 | 已实现但真实部署未验证；保留此能力 |
-| 工具级授权 | 按工具选择 | 7 个已登记工具；每次执行查授权 | tools/list 按授权过滤，tools/call 独立检查 | 无工具授权不能执行 | 列表和工具实际调用拒绝 | 已实现但真实部署未验证 |
-| `ssh_exec` 只读限制 | 命令策略说明 | 固定完整命令白名单 | 已接线 | 即使审批通过也不能执行任意 Shell | 精确白名单、恶意参数、任意 Shell 拒绝 | 已实现但真实 Linux 未验证 |
-| Docker 重启审批 | 待审批记录、批准、拒绝 | `claim_approval/decide_approval` | Web 管理员批准；MCP 同参数重试消费 | 不能从 MCP 自批；一次性消费 | 哈希碰撞、目标、并发消费、重复批准 | 部分实现：现有审批模型，不是新操作计划执行系统 |
-| 审批过期与撤销 | 状态展示 | 10 分钟审批 TTL；Token/授权撤销清除未消费审批 | 已接线 | 消费时和 SSH 握手后再次检查 | 本阶段补充过期授权、撤销、目标变更 | 已实现但真实部署未验证 |
-| 执行历史和明细 | 摘要行、延迟展开详情 | settings JSON 中最多 200 记录 | `ai_terminal_status/execution_get` | Web 管理员会话 | 明细、截断、摘要、脱敏测试 | 已实现但真实部署未验证 |
-| 超时与输出限制 | 错误/截断提示 | 连接 20 秒，命令最高 60 秒；SSH 流限制，MCP stdout/stderr 各 32 KiB、错误 4 KiB | 已接线 | 每 Token 最多 2 个活动调用、每分钟 60 请求 | 超大 UTF-8、超时、红线脱敏 | 已实现但长任务真实状态未验证 |
-| SSH 会话隔离与清理 | 复用终端 UI 的信任提示 | 每调用临时 `mcp-UUID` 会话；显式清理 | 已接线 | 独立 serverId 连接，主机信任由已有 SSH 机制执行 | 不持有全局锁的握手测试、集成测试 | 已实现但网络中断实机未验证 |
-| sudo 管理能力 | 现有连接可有 sudo 配置 | MCP 显式拒绝 `auth_mode=sudo`；本阶段移除无用 sudo 密码读取 | 不提供受控 sudo 运维接口 | 不自动切换 root 或改用户组 | 代码审查 | 部分实现：未实现本任务要求的 sudo -n 管理计划预检 |
-| 新 `ops_capabilities/plan/status/cancel` | 无 | 无 | 无 | 无新的操作/风险/审批有效期权限层 | 无 | 尚未实现 |
-| 管理员批准并后台执行、紧急停用 | 无 | 无 | 无 | 无新计划状态机 | 无 | 尚未实现 |
-| fnOS 检测和写操作兼容性 | 无专用能力页 | 没有新运维适配器 | 无 | 当前不能宣称 fnOS 管理写入安全 | 无实机测试 | 尚未实现 / 未验证 |
+| 功能 | React 页面/交互 | Rust 实现 | Web 分发 | 后端权限 | 自动化覆盖 | 真实 Linux | fnOS | 判定 |
+|---|---|---|---|---|---|---|---|---|
+| MCP 初始化、ping、工具发现 | AI 终端提供连接配置 | `web/mcp.rs::handler/tools_list` | `/api/mcp` POST | Bearer、Origin、限流 | MCP HTTP / russh 集成测试；缺官方客户端验收 | 未验证 | 未验证 | 已实现但外部客户端未验证 |
+| Token 创建、撤销、失效 | `AiTerminalPanel` 创建/撤销 | 哈希存储、30 天默认 TTL、随机 32 字节 | `ai_terminal_create_token/revoke_token` | 管理员会话、CSRF、Origin | Token 拒绝/过期/撤销回归 | 未验证 | 未验证 | 已实现但真实部署未验证 |
+| 同一 Token 授权多台服务器 | 授权编辑列表 | `McpAuthorization` 一 Token 多记录 | `ai_terminal_authorizations_get/set` | Token + serverId + tool + expiresAt | 新增多服务器独立工具授权回归 | 未验证 | 未验证 | 已实现但真实部署未验证；保留此能力 |
+| 工具级授权 | 按工具选择 | 7 个已登记工具；每次执行查授权 | tools/list 按授权过滤，tools/call 独立检查 | 无工具授权不能执行 | 列表和工具实际调用拒绝 | 未验证 | 未验证 | 已实现但真实部署未验证 |
+| `ssh_exec` 只读限制 | 命令策略说明 | 固定完整命令白名单 | 已接线 | 即使审批通过也不能执行任意 Shell | 精确白名单、恶意参数、任意 Shell 拒绝 | 未验证 | 未验证 | 已实现但真实 Linux 未验证 |
+| Docker 重启审批 | 待审批记录、批准、拒绝 | `claim_approval/decide_approval` | Web 管理员批准；MCP 同参数重试消费 | 不能从 MCP 自批；一次性消费 | 哈希碰撞、目标、并发消费、重复批准 | 未验证 | 未验证 | 部分实现：现有审批模型，不是新操作计划执行系统 |
+| 审批过期与撤销 | 状态展示 | 10 分钟审批 TTL；Token/授权撤销清除未消费审批 | 已接线 | 消费时和 SSH 握手后再次检查 | 本阶段补充过期授权、撤销、目标变更 | 未验证 | 未验证 | 已实现但真实部署未验证 |
+| 执行历史和明细 | 摘要行、延迟展开详情 | settings JSON 中最多 200 记录 | `ai_terminal_status/execution_get` | Web 管理员会话 | 明细、截断、摘要、脱敏测试 | 未验证 | 未验证 | 已实现但真实部署未验证 |
+| 超时与输出限制 | 错误/截断提示 | 连接 20 秒，命令最高 60 秒；SSH 流限制，MCP stdout/stderr 各 32 KiB、错误 4 KiB | 已接线 | 每 Token 最多 2 个活动调用、每分钟 60 请求 | 超大 UTF-8、超时、红线脱敏 | 未验证 | 未验证 | 已实现但长任务真实状态未验证 |
+| SSH 会话隔离与清理 | 复用终端 UI 的信任提示 | 每调用临时 `mcp-UUID` 会话；显式清理 | 已接线 | 独立 serverId 连接，主机信任由已有 SSH 机制执行 | 不持有全局锁的握手测试、集成测试 | 未验证 | 未验证 | 已实现但网络中断实机未验证 |
+| sudo 管理能力 | 现有连接可有 sudo 配置 | MCP 显式拒绝 `auth_mode=sudo`；本阶段移除无用 sudo 密码读取 | 不提供受控 sudo 运维接口 | 不自动切换 root 或改用户组 | 代码审查 | 未验证 | 未验证 | 部分实现：未实现本任务要求的 sudo -n 管理计划预检 |
+| 新 `ops_capabilities/plan/status/cancel` | 无 | 无 | 无 | 无新的操作/风险/审批有效期权限层 | 无 | 未验证 | 未验证 | 尚未实现 |
+| 管理员批准并后台执行、紧急停用 | 无 | 无 | 无 | 无新计划状态机 | 无 | 未验证 | 未验证 | 尚未实现 |
+| fnOS 检测和写操作兼容性 | 无专用能力页 | 没有新运维适配器 | 无 | 当前不能宣称 fnOS 管理写入安全 | 无实机测试 | 未验证 | 未验证 | 尚未实现 / 未验证 |
 
 前端接线证据：`src/components/panels/AiTerminalPanel.tsx`、`src/lib/aiTerminal.ts`、`tests/ai-terminal.test.tsx`。Web 命令证据：`src-tauri/src/web/dispatch.rs` 的 `ai_terminal_*` 分支，`web/api.rs::invoke` 在分发前强制 session、CSRF 和 Origin。MCP 仅在 `web` feature 中编译；桌面原生命令未注册 AI 终端后端，前端会显示后端不可用，不能宣称桌面已实现同等 MCP 功能。
 
@@ -34,6 +34,8 @@
 5. **测试审计表不匹配生产**：单元测试夹具的 op_log 字段名与生产不同，导致审计插入错误被忽略；修正夹具并验证非法 Shell 拒绝确实写入审计表。
 
 新增回归包含：重复字段、MCP 自批/执行入口拒绝、任意 Shell 拒绝并审计、授权过期、撤销后旧快照拒绝、服务器目标变化、同一 Token 多服务器独立授权、缺失退出码错误，以及握手中的审批过期、撤销再授予、最终消费防重放。原有一次性审批和并发唯一赢家测试保留。
+
+最终独立复核补充修复：原本不需要审批的 `ssh_exec` 在 SSH 握手后再次检查当前 `requireApproval` / `commandPolicy`，管理员期间收紧策略或出现未知策略时拒绝派发。新增 loopback SSH 测试暂停真实密码认证，通过 Web 管理员 API 改为需要审批，再放行握手，断言远端命令执行计数没有增加，客户端重试只得到待审批记录。两种策略收紧路径均覆盖。已获人工批准的原命令仍受同一固定只读白名单约束；未来新增操作/风险/命令范围需另行绑定授权版本。
 
 ## 尚需处理的安全与功能边界
 

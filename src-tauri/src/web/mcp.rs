@@ -1335,7 +1335,7 @@ fn validate_current_authority(
     token: &McpToken,
     tool: &str,
     connection: &Connection,
-) -> Result<(), String> {
+) -> Result<McpAuthorization, String> {
     let now = now_secs();
     if !load_tokens(ctx)?.iter().any(|stored| stored.id == token.id && token_is_active(stored, now)) {
         return Err("MCP token is revoked or expired".into());
@@ -1353,7 +1353,7 @@ fn validate_current_authority(
     {
         return Err("target server configuration changed; review its authorization again".into());
     }
-    Ok(())
+    Ok(authorization.clone())
 }
 
 fn recheck_execution_authority(
@@ -1366,7 +1366,29 @@ fn recheck_execution_authority(
         .map_err(|_| "token lock poisoned".to_string())?;
     let _authorizations = AUTH_LOCK.get_or_init(|| Mutex::new(())).lock()
         .map_err(|_| "authorization lock poisoned".to_string())?;
-    validate_current_authority(ctx, token, tool, connection)
+    validate_current_authority(ctx, token, tool, connection).map(|_| ())
+}
+
+/// Recheck the current approval policy at dispatch, while holding the same
+/// locks as authorization updates. The pre-handshake grant may have allowed
+/// this read-only command without approval before an administrator tightened it.
+fn recheck_unapproved_ssh_exec_authority(
+    ctx: &WebContext,
+    token: &McpToken,
+    connection: &Connection,
+) -> Result<(), String> {
+    let _tokens = TOKEN_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "token lock poisoned".to_string())?;
+    let _authorizations = AUTH_LOCK.get_or_init(|| Mutex::new(())).lock()
+        .map_err(|_| "authorization lock poisoned".to_string())?;
+    let current = validate_current_authority(ctx, token, "ssh_exec", connection)?;
+    if current.require_approval || current.command_policy == "approval-required" {
+        return Err("server/tool authorization now requires human approval; retry to request approval".into());
+    }
+    if !matches!(current.command_policy.as_str(), "read-only" | "allowlist") {
+        return Err("unknown command policy; denying execution".into());
+    }
+    Ok(())
 }
 
 enum ApprovalClaim {
@@ -1791,7 +1813,7 @@ async fn tool_ssh_exec(
         if let Some(id) = approval_id.as_deref() {
             consume_claimed_approval(ctx, token, "ssh_exec", &connection, &hash, id)?;
         } else {
-            recheck_execution_authority(ctx, token, "ssh_exec", &connection)?;
+            recheck_unapproved_ssh_exec_authority(ctx, token, &connection)?;
         }
         ssh::session_exec_with_output(&session, &command, timeout).await
     }
@@ -3005,6 +3027,43 @@ mod tests {
         revoke_token(&ctx, &token.id).unwrap();
         assert!(claim().is_err());
         assert!(recheck_execution_authority(&ctx, &token, "docker_restart", &connection).is_err());
+    }
+
+    #[test]
+    fn unapproved_exec_rechecks_policy_tightened_after_initial_authorization() {
+        let ctx = test_ctx();
+        let connection = insert_server(&ctx, "s1", "10.0.0.1", 22, "ops");
+        let token_id = create_token(&ctx, "policy-change").unwrap()["id"].clone();
+        let token = load_tokens(&ctx).unwrap().into_iter().next().unwrap();
+        let initial_grant = json!([{
+            "tokenId": token_id, "serverId": "s1", "serverName": "s1", "host": "", "username": "",
+            "tools": ["ssh_exec"], "commandPolicy": "read-only", "requireApproval": false, "expiresAt": null
+        }]);
+        for (policy, require_approval) in [("read-only", true), ("approval-required", false)] {
+            set_authorizations(&ctx, initial_grant.clone()).unwrap();
+            assert!(recheck_unapproved_ssh_exec_authority(&ctx, &token, &connection).is_ok());
+            let snapshot = load_authorizations(&ctx).unwrap();
+            assert!(!snapshot[0].require_approval);
+            assert_eq!(snapshot[0].command_policy, "read-only");
+
+            // Simulate the administrator updating the grant during SSH setup.
+            // The token, tool and server remain authorized, but approval is now
+            // required. Presence-only authorization must not permit dispatch.
+            let mut tightened = initial_grant.clone();
+            tightened[0]["commandPolicy"] = json!(policy);
+            tightened[0]["requireApproval"] = json!(require_approval);
+            set_authorizations(&ctx, tightened).unwrap();
+            assert!(recheck_execution_authority(&ctx, &token, "ssh_exec", &connection).is_ok());
+            assert!(recheck_unapproved_ssh_exec_authority(&ctx, &token, &connection)
+                .unwrap_err().contains("requires human approval"));
+        }
+        // An unknown persisted policy also fails closed at the dispatch check.
+        let mut invalid = load_authorizations(&ctx).unwrap();
+        invalid[0].command_policy = "unknown".into();
+        invalid[0].require_approval = false;
+        save_json(&ctx, AUTH_KEY, &invalid).unwrap();
+        assert!(recheck_unapproved_ssh_exec_authority(&ctx, &token, &connection)
+            .unwrap_err().contains("unknown command policy"));
     }
 
     #[test]

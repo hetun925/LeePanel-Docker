@@ -1,6 +1,6 @@
 # AI 运维管理阶段进度与验收
 
-日期：2026-12-05（Asia/Shanghai）。本次为源码开发。
+日期：2026-12-05–06（Asia/Shanghai）。本次为源码开发。
 
 ## 阶段结论
 
@@ -16,7 +16,7 @@
 - [Docker / 软件 / 防火墙 / 系统管理](ai-management-audit-system.md)
 - [AI / MCP / 授权 / 数据库 / CI](ai-management-audit-mcp.md)
 
-修复重点为：chmod、嵌套 Shell、Docker pull/commit/export/run/mirror 的参数注入；输入前导 option；上传分块重试重复追加；文件预览全量读入；多个输出捕获无限增长；无退出状态和非零退出码误报成功；firewalld 状态误判；MCP 重复 JSON 字段、旧授权快照及无用 sudo 密码读取；SQLite 非事务迁移与每次启动重复重建连接表。
+修复重点为：chmod、嵌套 Shell、Docker pull/commit/export/run/mirror、站点日志日期/域名的参数注入；输入前导 option；上传分块重试重复追加；文件预览全量读入；多个输出捕获无限增长；无退出状态和非零退出码误报成功；firewalld 状态误判；MCP 重复 JSON 字段、旧授权快照、握手期间审批策略收紧竞态及无用 sudo 密码读取；SQLite 非事务迁移与每次启动重复重建连接表。
 
 本分支 Web 后端在 SSH 访问前拒绝旧 Docker 安装/卸载（含内建/自定义已知 Docker 包替代入口）及防火墙写操作，返回具体暂停原因。因为旧安装器包含远程脚本执行/用户组变更，旧防火墙没有可靠回滚和新 SSH 验证。读操作仍可用；桌面旧实现保留但不宣称已安全验证。没有删除现有 Token 或多服务器授权。
 

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use russh_sftp::protocol::{FileAttributes, Handle as SftpHandle, OpenFlags, Stat
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::config::{ConfigManager, Connection};
 use crate::db::KnownHostsManager;
@@ -40,6 +40,10 @@ struct FixtureMetrics {
     shell_count: AtomicUsize,
     run_once_count: AtomicUsize,
     restart_count: AtomicUsize,
+    uptime_count: AtomicUsize,
+    pause_next_auth: AtomicBool,
+    auth_paused: Notify,
+    resume_auth: Notify,
     // -2: normal fixture, -1: omit SSH exit-status, >=0: force that status.
     docker_exit_override: AtomicI32,
     next_shell_pid: AtomicUsize,
@@ -54,6 +58,10 @@ impl FixtureMetrics {
             shell_count: AtomicUsize::new(0),
             run_once_count: AtomicUsize::new(0),
             restart_count: AtomicUsize::new(0),
+            uptime_count: AtomicUsize::new(0),
+            pause_next_auth: AtomicBool::new(false),
+            auth_paused: Notify::new(),
+            resume_auth: Notify::new(),
             docker_exit_override: AtomicI32::new(-2),
             next_shell_pid: AtomicUsize::new(1000),
             sftp_files: StdMutex::new(HashMap::new()),
@@ -125,6 +133,11 @@ impl ServerHandler for FixtureSshHandler {
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<SshAuth, Self::Error> {
         if user == self.expected_user && password == self.expected_password {
             self.metrics.auth_count.fetch_add(1, Ordering::SeqCst);
+            if self.metrics.pause_next_auth.swap(false, Ordering::SeqCst) {
+                self.metrics.auth_paused.notify_one();
+                tokio::time::timeout(Duration::from_secs(10), self.metrics.resume_auth.notified())
+                    .await.expect("fixture SSH authentication must be resumed");
+            }
             Ok(SshAuth::Accept)
         } else {
             Ok(SshAuth::Reject {
@@ -298,6 +311,7 @@ impl ServerHandler for FixtureSshHandler {
                     0,
                 )
             } else if cmd == "uptime" {
+                self.metrics.uptime_count.fetch_add(1, Ordering::SeqCst);
                 // Produce > 40 KiB UTF-8 stdout + stderr + secret to test separate
                 // budgets, truncation flags, and redaction end-to-end.
                 let mut big = String::from("up 42 days\npassword=EXEC_SECRET_999\n");
@@ -1157,6 +1171,44 @@ async fn real_ssh_mcp_seven_tools_approval_truncation_redaction_e2e() {
         .contains("stderr diagnostic line"));
     assert!(!det_resp.to_string().contains("EXEC_SECRET_999"));
     assert!(!det_resp.to_string().contains("MCP_STDERR_SECRET_123"));
+
+    // Tightening approval policy while SSH authentication is in flight must
+    // stop the previously unapproved request before any remote exec occurs.
+    for (policy, require_approval) in [("read-only", true), ("approval-required", false)] {
+        let mut grant = json!({
+            "authorizations": [{
+                "tokenId": token_id, "serverId": "srv-mcp", "serverName": "McpFixture",
+                "host": "127.0.0.1", "username": ssh.username, "tools": ["ssh_exec"],
+                "commandPolicy": "read-only", "requireApproval": false, "expiresAt": null
+            }]
+        });
+        let (granted, _) = invoke_web(web.addr, &cookie, &csrf, "ai_terminal_authorizations_set", grant.clone()).await;
+        assert_eq!(granted, 200);
+        let exec_count = ssh.metrics.uptime_count.load(Ordering::SeqCst);
+        ssh.metrics.pause_next_auth.store(true, Ordering::SeqCst);
+        let in_flight = tokio::spawn(call_mcp(20, "ssh_exec", json!({ "serverId": "srv-mcp", "command": "uptime" })));
+        tokio::time::timeout(Duration::from_secs(5), ssh.metrics.auth_paused.notified())
+            .await.expect("MCP request must reach paused SSH authentication");
+
+        grant["authorizations"][0]["commandPolicy"] = json!(policy);
+        grant["authorizations"][0]["requireApproval"] = json!(require_approval);
+        let (updated, _) = invoke_web(web.addr, &cookie, &csrf, "ai_terminal_authorizations_set", grant).await;
+        assert_eq!(updated, 200);
+        ssh.metrics.resume_auth.notify_one();
+
+        let (status, response) = tokio::time::timeout(Duration::from_secs(5), in_flight)
+            .await.expect("MCP request must finish after SSH resumes").unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(response["result"]["isError"], json!(true));
+        assert!(response["result"]["content"][0]["text"].as_str().unwrap().contains("requires human approval"));
+        assert_eq!(ssh.metrics.uptime_count.load(Ordering::SeqCst), exec_count,
+            "a grant tightened during authentication must prevent remote command dispatch");
+
+        let (_, retry) = call_mcp(21, "ssh_exec", json!({ "serverId": "srv-mcp", "command": "uptime" })).await;
+        let pending: Value = serde_json::from_str(retry["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(pending["status"], json!("pending_approval"));
+        assert_eq!(ssh.metrics.uptime_count.load(Ordering::SeqCst), exec_count);
+    }
 
     // Revoke token -> subsequent MCP call must return 401.
     let (s_rev, _) = invoke_web(

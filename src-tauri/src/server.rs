@@ -6758,36 +6758,7 @@ pub async fn get_site_logs(
     _session_id: &str,
     domain: &str,
 ) -> Result<Vec<SiteLogInfo>, String> {
-    let safe_domain = domain.replace('\'', "'\\''");
-    // ponytail: simple find+grep approach — scan all known log dirs for files containing domain name
-    let cmd = format!(r#"
-for dir in /var/log/nginx /www/wwwlogs; do
-  [ -d "$dir" ] || continue
-  find "$dir" -maxdepth 1 -type f -name "*{safe_domain}*" 2>/dev/null | while read -r f; do
-    SIZE=$(stat -c%s "$f" 2>/dev/null || echo 0)
-    case "$(basename "$f")" in
-      *error*) echo "LOG|$f|error|$SIZE" ;;
-      *)       echo "LOG|$f|access|$SIZE" ;;
-    esac
-  done
-done
-
-# Also extract log paths from nginx config (access_log / error_log directives)
-for dir in /etc/nginx/sites-enabled /etc/nginx/conf.d /www/server/panel/vhost/nginx /www/server/nginx/conf/vhost; do
-  [ -d "$dir" ] || continue
-  for conf in "$dir"/*; do
-    [ -f "$conf" ] || continue
-    grep -q '{safe_domain}' "$conf" 2>/dev/null || continue
-    sed -n 's/.*access_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
-      [ -f "$p" ] && echo "LOG|$p|access|$(stat -c%s "$p" 2>/dev/null || echo 0)"
-    done
-    sed -n 's/.*error_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
-      [ -f "$p" ] && echo "LOG|$p|error|$(stat -c%s "$p" 2>/dev/null || echo 0)"
-    done
-  done
-done
-echo "DONE"
-"#, safe_domain = safe_domain);
+    let cmd = site_log_list_command(domain)?;
 
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 15).await?;
     if code != 0 && !stdout.contains("DONE") {
@@ -6811,6 +6782,115 @@ echo "DONE"
     Ok(logs)
 }
 
+fn site_log_list_command(domain: &str) -> Result<String, String> {
+    crate::permissions::validate_domain(domain)?;
+    let safe_domain = docker_shell_arg(domain);
+    let pattern = docker_shell_arg(&format!("*{domain}*"));
+    // ponytail: simple find+grep approach — scan all known log dirs for files containing domain name
+    Ok(format!(r#"
+for dir in /var/log/nginx /www/wwwlogs; do
+  [ -d "$dir" ] || continue
+  find "$dir" -maxdepth 1 -type f -name {pattern} 2>/dev/null | while read -r f; do
+    SIZE=$(stat -c%s "$f" 2>/dev/null || echo 0)
+    case "$(basename "$f")" in
+      *error*) echo "LOG|$f|error|$SIZE" ;;
+      *)       echo "LOG|$f|access|$SIZE" ;;
+    esac
+  done
+done
+
+# Also extract log paths from nginx config (access_log / error_log directives)
+for dir in /etc/nginx/sites-enabled /etc/nginx/conf.d /www/server/panel/vhost/nginx /www/server/nginx/conf/vhost; do
+  [ -d "$dir" ] || continue
+  for conf in "$dir"/*; do
+    [ -f "$conf" ] || continue
+    grep -F -q -- {safe_domain} "$conf" 2>/dev/null || continue
+    sed -n 's/.*access_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
+      [ -f "$p" ] && echo "LOG|$p|access|$(stat -c%s "$p" 2>/dev/null || echo 0)"
+    done
+    sed -n 's/.*error_log[[:space:]][[:space:]]*\([^ ;]*\).*/\1/p' "$conf" 2>/dev/null | while read -r p; do
+      [ -f "$p" ] && echo "LOG|$p|error|$(stat -c%s "$p" 2>/dev/null || echo 0)"
+    done
+  done
+done
+echo "DONE"
+"#))
+}
+
+// Accept the minute precision datetime-local value sent by the Web UI, and the
+// previous API's space-separated timestamps. Only real Gregorian dates pass.
+fn normalize_site_log_date(value: Option<&str>, end_of_range: bool) -> Result<Option<String>, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else { return Ok(None) };
+    let invalid = || "Invalid site log date; expected YYYY-MM-DDTHH:mm[:ss]".to_string();
+    let bytes = value.as_bytes();
+    if !matches!(bytes.len(), 16 | 19)
+        || !bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            10 => matches!(*b, b'T' | b' '),
+            13 | 16 => *b == b':',
+            _ => b.is_ascii_digit(),
+        }) {
+        return Err(invalid());
+    }
+    // All components are ASCII digits of fixed width before slicing/parsing.
+    let component = |start: usize, end: usize| value[start..end].parse::<u32>().map_err(|_| invalid());
+    let year = component(0, 4)?;
+    let month = component(5, 7)?;
+    let day = component(8, 10)?;
+    let hour = component(11, 13)?;
+    let minute = component(14, 16)?;
+    let second = if bytes.len() == 19 { component(17, 19)? } else if end_of_range { 59 } else { 0 };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if year == 0 || day == 0 || day > days || hour > 23 || minute > 59 || second > 59 {
+        return Err(invalid());
+    }
+    Ok(Some(format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")))
+}
+
+pub(crate) fn normalize_site_log_date_range(
+    date_from: Option<&str>, date_to: Option<&str>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let from = normalize_site_log_date(date_from, false)?;
+    let to = normalize_site_log_date(date_to, true)?;
+    if matches!((&from, &to), (Some(from), Some(to)) if from > to) {
+        return Err("Invalid site log date range; start is after end".into());
+    }
+    Ok((from, to))
+}
+
+fn site_log_read_command(
+    log_path: &str, lines: usize, date_from: Option<&str>, date_to: Option<&str>,
+) -> Result<String, String> {
+    let (from, to) = normalize_site_log_date_range(date_from, date_to)?;
+    if log_path.is_empty() || log_path.len() > 4096 || log_path.chars().any(char::is_control) {
+        return Err("Invalid site log path".into());
+    }
+    let read_cmd = if log_path.to_ascii_lowercase().ends_with(".gz") { "gunzip -c" } else { "cat" };
+    let mut pipeline = format!("{} -- {} | tail -n {}", read_cmd, docker_shell_arg(log_path), lines.min(10000));
+    if from.is_some() || to.is_some() {
+        // Keep awk code constant; timestamps are separate literal argv values.
+        // POSIX match/substr/split also works with Debian/Ubuntu's default mawk.
+        let filter = r#"BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",m," "); for(i=1;i<=12;i++) mn[m[i]]=sprintf("%02d",i) }
+{ if(match($0,/\[[0-9][0-9]\/[A-Za-z][A-Za-z][A-Za-z]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+    split(substr($0,RSTART+1,RLENGTH-1),a,/[\/:]/);
+    d=sprintf("%s-%s-%02d %s:%s:%s",a[3],mn[a[2]],a[1],a[4],a[5],a[6]);
+    if((from=="" || d>=from) && (to=="" || d<=to)) print
+} }"#;
+        pipeline.push_str(&format!(" | awk -v from={} -v to={} {}",
+            docker_shell_arg(from.as_deref().unwrap_or("")),
+            docker_shell_arg(to.as_deref().unwrap_or("")), docker_shell_arg(filter)));
+    }
+    // Propagate read/decompression failures instead of a successful tail/awk exit.
+    Ok(format!("bash -o pipefail -c {}", docker_shell_arg(&pipeline)))
+}
+
 /// Read last N lines of a log file, optionally filtered by date range
 pub async fn read_site_log(
     session: &SshSession,
@@ -6821,39 +6901,75 @@ pub async fn read_site_log(
     date_from: Option<&str>,
     date_to: Option<&str>,
 ) -> Result<String, String> {
-    let safe_path = log_path.replace('\'', "'\\''");
-    
-    // Check if file is gzip compressed (ends with .gz)
-    let is_gzipped = log_path.to_lowercase().ends_with(".gz");
-    
-    // Choose the appropriate command based on compression
-    // Use gunzip -c as it's more universally available than zcat
-    let read_cmd = if is_gzipped {
-        "gunzip -c"  // Decompress and output to stdout
-    } else {
-        "cat"        // Regular file read
-    };
-    
-    let cmd = if date_from.is_some() || date_to.is_some() {
-        // Use awk to filter by date range.
-        // Converts nginx log date [DD/Mon/YYYY:HH:MM:SS +ZZZZ] → "YYYY-MM-DD HH:MM:SS"
-        // then does string comparison (works because YYYY-MM-DD HH:MM:SS sorts chronologically).
-        let from = date_from.unwrap_or("");
-        let to = date_to.unwrap_or("");
-        // Use [\\/] character class to match forward slash in awk regex
-        format!(
-            "{} '{}' | tail -n {} | awk 'BEGIN{{split(\"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec\",m,\" \");for(i=1;i<=12;i++)mn[m[i]]=sprintf(\"%02d\",i)}}{{if(match($0,/\\[([0-9]+)[\\/ ]([A-Za-z]+)[\\/ ]([0-9]+):([0-9:]+)/,a)){{d=sprintf(\"%s-%s-%s %s\",a[3],mn[a[2]],a[1],a[4]);if(\"{}\"==\"\"||d>=\"{}\"){{if(\"{}\"==\"\"||d<=\"{}\")print}}}}}}'",
-            read_cmd, safe_path, lines.min(10000), from, from, to, to
-        )
-    } else {
-        format!("{} '{}' | tail -n {}", read_cmd, safe_path, lines.min(10000))
-    };
+    let cmd = site_log_read_command(log_path, lines, date_from, date_to)?;
     let (stdout, stderr, code) = crate::ssh::session_exec_with_output(session, &cmd, 30).await?;
     if code != 0 {
         let err_msg = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
         return Err(format!("Failed to read log: {}", err_msg));
     }
     Ok(stdout)
+}
+
+#[cfg(test)]
+mod site_log_tests {
+    use super::*;
+
+    #[test]
+    fn date_bounds_validate_calendar_and_normalize_browser_values() {
+        assert_eq!(normalize_site_log_date_range(Some("2000-02-29T23:59"), Some("2000-02-29T23:59")).unwrap(),
+            (Some("2000-02-29 23:59:00".into()), Some("2000-02-29 23:59:59".into())));
+        assert_eq!(normalize_site_log_date_range(Some("2024-02-29 00:00:01"), Some("2024-03-01T00:00:00")).unwrap(),
+            (Some("2024-02-29 00:00:01".into()), Some("2024-03-01 00:00:00".into())));
+        assert_eq!(normalize_site_log_date_range(None, Some("")).unwrap(), (None, None));
+        for invalid in ["1900-02-29T00:00", "2023-02-29T00:00", "2024-04-31T00:00",
+            "0000-01-01T00:00", "2024-00-01T00:00", "2024-13-01T00:00", "2024-01-00T00:00",
+            "2024-01-01T24:00", "2024-01-01T00:60", "2024-01-01T00:00:60",
+            "2024-1-01T00:00", "2024-01-01", "２０２４-01-01T00:00"] {
+            assert!(normalize_site_log_date_range(Some(invalid), None).is_err(), "{invalid}");
+            assert!(normalize_site_log_date_range(None, Some(invalid)).is_err(), "{invalid}");
+        }
+        assert!(normalize_site_log_date_range(Some("2024-03-01T00:00"), Some("2024-02-29T23:59")).is_err());
+    }
+
+    #[test]
+    fn log_command_builders_reject_untrusted_date_and_domain_syntax() {
+        for invalid in ["2024-01-01T00:00';id;#", "2024-01-01T00:00\"", "2024-01-01T00:00\n",
+            "$(id)", "`id`", "2024-01-01T00:00\0", "2024-01-01T00:00\r"] {
+            assert!(site_log_read_command("/var/log/nginx/access.log", 100, Some(invalid), None).is_err());
+            assert!(site_log_read_command("/var/log/nginx/access.log", 100, None, Some(invalid)).is_err());
+        }
+        for invalid in ["$(id)", "`id`", "example.com\";id;#", "example.com'", "example.com\n", "*.example.com"] {
+            assert!(site_log_list_command(invalid).is_err(), "{invalid}");
+        }
+        assert!(site_log_list_command("example.com").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn log_filter_reads_literal_paths_and_includes_requested_minute() {
+        let directory = std::env::temp_dir().join(format!("leepanel-log-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        // The filename itself must remain literal through both shell layers.
+        let file = directory.join("access '$(printf INJECTED)'.log");
+        let lines = [
+            "before [29/Feb/2024:11:59:59 +0000]",
+            "first [29/Feb/2024:12:00:00 +0000]",
+            "last [29/Feb/2024:12:00:59 +0000]",
+            "after [29/Feb/2024:12:01:00 +0000]",
+        ];
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let command = site_log_read_command(file.to_str().unwrap(), 100,
+            Some("2024-02-29T12:00"), Some("2024-02-29T12:00")).unwrap();
+        let output = std::process::Command::new("bash").arg("-c").arg(command).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stderr.is_empty(), "path must not execute shell substitutions");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("{}\n{}\n", lines[1], lines[2]));
+        std::fs::remove_file(&file).unwrap();
+        let missing = site_log_read_command(file.to_str().unwrap(), 100, None, None).unwrap();
+        let output = std::process::Command::new("bash").arg("-c").arg(missing).output().unwrap();
+        assert!(!output.status.success(), "missing input must not be reported as a successful empty log");
+        std::fs::remove_dir(&directory).unwrap();
+    }
 }
 
 // ===== Docker Management =====
