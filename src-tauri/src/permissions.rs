@@ -76,7 +76,7 @@ fn reject(bad: &str, what: &str) -> Result<(), String> {
 
 /// 服务名：systemd unit 名（`[a-zA-Z0-9_.@-]+`，≤64 字符）。
 pub fn validate_service_name(s: &str) -> Result<(), String> {
-    if s.is_empty() || s.len() > 64 || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-')) {
+    if s.is_empty() || s.len() > 64 || s.starts_with('-') || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | '-')) {
         return reject(s, "service name");
     }
     Ok(())
@@ -124,8 +124,8 @@ pub fn validate_domain(s: &str) -> Result<(), String> {
 /// Docker 容器/镜像名：`[a-zA-Z0-9][a-zA-Z0-9_.-]*`，≤128 字符。
 pub fn validate_container_name(s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > 128
-        || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/'))
-        || s.starts_with('/') {
+        || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@'))
+        || !s.as_bytes()[0].is_ascii_alphanumeric() {
         return reject(s, "container/image name");
     }
     Ok(())
@@ -145,6 +145,7 @@ pub fn validate_path(s: &str) -> Result<(), String> {
 /// 软件包名（apt/dnf 包名）：`[a-z0-9][a-z0-9+.-]*`，≤128 字符。
 pub fn validate_package_name(s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > 128
+        || !s.as_bytes()[0].is_ascii_alphanumeric()
         || !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-' | '_')) {
         return reject(s, "package name");
     }
@@ -322,6 +323,7 @@ mod tests {
         assert!(validate_service_name("").is_err());
         assert!(validate_service_name("nginx; rm -rf /").is_err());
         assert!(validate_service_name("a b").is_err());
+        assert!(validate_service_name("--all").is_err());
     }
 
     #[test]
@@ -372,6 +374,10 @@ mod tests {
         assert!(validate_container_name("reg.example.com/img:v1").is_ok());
         assert!(validate_container_name("web; rm -rf /").is_err());
         assert!(validate_container_name("/etc/passwd").is_err());
+        assert!(validate_container_name("--all").is_err());
+        assert!(validate_container_name("nginx@sha256:abc123").is_ok());
+        assert!(validate_container_name("nginx$(id)").is_err());
+        assert!(validate_container_name("nginx`id`").is_err());
     }
 
     #[test]
@@ -387,6 +393,7 @@ mod tests {
         assert!(validate_package_name("nginx").is_ok());
         assert!(validate_package_name("libssl1.1").is_ok());
         assert!(validate_package_name("nginx; rm -rf /").is_err());
+        assert!(validate_package_name("--allow-unauthenticated").is_err());
     }
 
     #[test]

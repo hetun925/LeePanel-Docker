@@ -283,17 +283,7 @@ pub async fn ssh_upload(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshMan
 pub async fn ssh_upload_chunk(ssh_mgr: crate::runtime::State<'_, Arc<AsyncMutex<SshManager>>>, session_id: &str, remote_path: &str, data: Vec<u8>, offset: u64) -> Result<(), String> {
     // ponytail: release SshManager lock before I/O — uses cached SFTP session
     let session = { let mgr = ssh_mgr.lock().await; mgr.get_session(session_id)? };
-    let sftp = ssh::session_open_sftp(&session).await?;
-    use russh_sftp::protocol::OpenFlags;
-    let mut file = if offset == 0 {
-        sftp.create(remote_path).await
-    } else {
-        sftp.open_with_flags(remote_path, OpenFlags::APPEND | OpenFlags::WRITE).await
-    }.map_err(|e| format!("Failed to open file: {}", e))?;
-    use tokio::io::AsyncWriteExt;
-    file.write_all(&data).await.map_err(|e| format!("Write failed: {}", e))?;
-    file.shutdown().await.map_err(|e| format!("Failed to finalize: {}", e))?;
-    Ok(())
+    ssh::session_upload_chunk(&session, remote_path, &data, offset).await
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -339,7 +329,7 @@ pub async fn ssh_create_dirs_batch(ssh_mgr: crate::runtime::State<'_, Arc<AsyncM
     let session = { let mgr = ssh_mgr.lock().await; mgr.get_session(session_id)? };
     if paths.is_empty() { return Ok(()); }
     let escaped: Vec<String> = paths.iter().map(|p| format!("'{}'", p.replace('\'', "'\\''"))).collect();
-    let cmd = format!("mkdir -p {}", escaped.join(" "));
+    let cmd = format!("mkdir -p -- {}", escaped.join(" "));
     let (_, stderr, exit_code) = ssh::session_exec_with_output(&session, &cmd, 30).await?;
     if exit_code != 0 { return Err(format!("mkdir -p failed: {}", stderr)); }
     Ok(())

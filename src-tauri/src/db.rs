@@ -1,4 +1,5 @@
 pub use rusqlite::Connection as SqliteConn;
+use rusqlite::OptionalExtension;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -34,12 +35,30 @@ pub fn init_db() -> Result<Mutex<SqliteConn>, String> {
 
 /// Initialize a SQLite database at an explicit path and create tables if needed.
 pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
-    let conn = SqliteConn::open(path)
+    let mut conn = SqliteConn::open(path)
         .map_err(|e| format!("Failed to open SQLite DB: {}", e))?;
 
     // Enable WAL mode for better concurrency
     conn.execute_batch("PRAGMA journal_mode=WAL;")
         .map_err(|e| format!("Failed to set WAL mode: {}", e))?;
+
+    // DDL and the version marker commit together. Dropping the transaction on
+    // any error restores the original schema and all connection/credential rows.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("Failed to begin schema migration: {}", e))?;
+    initialize_schema(&tx)?;
+    tx.commit().map_err(|e| format!("Failed to commit schema migration: {}", e))?;
+    Ok(Mutex::new(conn))
+}
+
+fn initialize_schema(conn: &SqliteConn) -> Result<(), String> {
+    let abandoned_rebuild: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='connections_tfa_v10')",
+        [], |row| row.get(0),
+    ).map_err(|e| format!("Failed to inspect schema: {}", e))?;
+    if abandoned_rebuild {
+        return Err("Incomplete legacy connections migration detected. Preserve data.db and master.key and restore a verified backup before starting; no automatic table replacement was attempted.".into());
+    }
 
     // Create tables
     conn.execute_batch(
@@ -135,17 +154,21 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
     ).map_err(|e| format!("Failed to create tables: {}", e))?;
 
     // ponytail: versioned schema migrations — add new versions at the bottom
-    let schema_version: i32 = conn
+    let schema_version = conn
         .query_row("SELECT value FROM settings WHERE key='schema_version'", [], |r| r.get::<_, String>(0))
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-
-    if schema_version < 1 {
-        // v1: sites table removed — sites are now read directly from Nginx via SSH
-        // Drop the sites table if it exists (ponytail: user confirmed no backup needed)
-        let _ = conn.execute_batch("DROP TABLE IF EXISTS sites;");
+        .optional()
+        .map_err(|e| format!("Failed to read schema version: {}", e))?;
+    let schema_version = match schema_version {
+        Some(version) => version.parse::<u32>()
+            .map_err(|_| "Invalid database schema version; refusing migration".to_string())?,
+        None => 0,
+    };
+    if schema_version > 10 {
+        return Err(format!("Database schema {} is newer than supported schema 10; refusing downgrade", schema_version));
     }
+
+    // Sites are now read from Nginx. Preserve any legacy sites table as unused
+    // historical data instead of deleting user data during an unrelated upgrade.
 
     // Always ensure remember_me column exists (idempotent migration)
     let has_remember_me: bool = conn
@@ -155,10 +178,10 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
     
     if !has_remember_me {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN remember_me INTEGER DEFAULT 0;");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN remember_me INTEGER DEFAULT 0;").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // v5: add passphrase column to connections (idempotent ALTER TABLE — encrypted SSH key passphrase)
@@ -169,10 +192,10 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
 
     if !has_passphrase {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN passphrase TEXT;");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN passphrase TEXT;").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // v6: add has_password/has_passphrase marker columns to connections
@@ -185,9 +208,9 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
     if !has_marker_password {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN has_password INTEGER DEFAULT 0;");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN has_password INTEGER DEFAULT 0;").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     let has_marker_passphrase: bool = conn
@@ -197,9 +220,9 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
     if !has_marker_passphrase {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN has_passphrase INTEGER DEFAULT 0;");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN has_passphrase INTEGER DEFAULT 0;").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // v8: 权限模型 —— per-server 连接模式与 sudo 密码策略（幂等 ALTER TABLE）
@@ -211,9 +234,9 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
     if !has_auth_mode {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'direct_root';");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'direct_root';").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // sudo_password_mode: 'ask'（默认，每次输入）/ 'keyring'（保存到系统钥匙串，连接时自动加载）
@@ -224,9 +247,9 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
     if !has_sudo_pw_mode {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN sudo_password_mode TEXT NOT NULL DEFAULT 'ask';");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN sudo_password_mode TEXT NOT NULL DEFAULT 'ask';").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // 标记：钥匙串中是否已保存 sudo 密码（明文永不落库）
@@ -237,9 +260,9 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
     if !has_sudo_pw_marker {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN has_sudo_password INTEGER DEFAULT 0;");
+        conn.execute_batch("ALTER TABLE connections ADD COLUMN has_sudo_password INTEGER DEFAULT 0;").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // v3: add db_user column to db_credentials (ponytail: idempotent ALTER TABLE)
@@ -250,10 +273,10 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
 
     if !has_db_user {
-        let _ = conn.execute_batch("ALTER TABLE db_credentials ADD COLUMN db_user TEXT NOT NULL DEFAULT '';");
+        conn.execute_batch("ALTER TABLE db_credentials ADD COLUMN db_user TEXT NOT NULL DEFAULT '';").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // v4: add note column to tunnels (idempotent ALTER TABLE)
@@ -264,10 +287,10 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
             |r| r.get::<_, i64>(0)
         )
         .map(|c| c > 0)
-        .unwrap_or(false);
+        .map_err(|e| format!("Failed to inspect migration columns: {}", e))?;
 
     if !has_tunnel_note {
-        let _ = conn.execute_batch("ALTER TABLE tunnels ADD COLUMN note TEXT NOT NULL DEFAULT '';");
+        conn.execute_batch("ALTER TABLE tunnels ADD COLUMN note TEXT NOT NULL DEFAULT '';").map_err(|e| format!("Failed to add migration column: {}", e))?;
     }
 
     // 审计日志表 —— 记录用户对服务器的管理操作（谁/何时/对哪台/执行了什么/结果）
@@ -284,72 +307,17 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
         );"
     ).map_err(|e| format!("Failed to create op_log table: {}", e))?;
 
-    // v9: SSH 2FA —— per-server 双因素认证标记（驱动客户端 keyboard-interactive 认证流程）
-    // tfa_enabled: 该服务器已开启 2FA（连接时要求 TOTP 验证码）
-    // tfa_type: 'totp'（默认，TOTP/PAM）/ 'keypass'（轻量双因素：密钥+密码强制）
-    let has_tfa_enabled: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('connections') WHERE name='tfa_enabled'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .map(|c| c > 0)
-        .unwrap_or(false);
-    if !has_tfa_enabled {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN tfa_enabled INTEGER DEFAULT 0;");
-    }
-    let has_tfa_type: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('connections') WHERE name='tfa_type'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .map(|c| c > 0)
-        .unwrap_or(false);
-    if !has_tfa_type {
-        let _ = conn.execute_batch("ALTER TABLE connections ADD COLUMN tfa_type TEXT NOT NULL DEFAULT 'totp';");
-    }
-
-    // v10: 移除本地 2FA 标记列（tfa_enabled/tfa_type）——2FA 改为"服务器动态判断"：
-    // 认证时由服务器决定是否要求验证码（keyboard-interactive 询问），不再需要本地预判。
-    // SQLite 删列需重建表（幂等：仅当列仍存在时执行）。
-    let v10_has_tfa: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('connections') WHERE name='tfa_enabled'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .map(|c| c > 0)
-        .unwrap_or(false);
-    if v10_has_tfa {
-        let rebuild = r#"
-            ALTER TABLE connections RENAME TO connections_tfa_v10;
-            CREATE TABLE connections (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL DEFAULT '',
-                host TEXT NOT NULL,
-                port INTEGER NOT NULL DEFAULT 22,
-                username TEXT NOT NULL DEFAULT 'root',
-                auth_type TEXT NOT NULL DEFAULT 'password',
-                key_path TEXT,
-                password TEXT,
-                passphrase TEXT,
-                remember_me INTEGER DEFAULT 0,
-                has_password INTEGER DEFAULT 0,
-                has_passphrase INTEGER DEFAULT 0,
-                auth_mode TEXT NOT NULL DEFAULT 'direct_root',
-                sudo_password_mode TEXT NOT NULL DEFAULT 'ask',
-                has_sudo_password INTEGER DEFAULT 0
-            );
-            INSERT INTO connections (id, name, host, port, username, auth_type, key_path, password, passphrase, remember_me, has_password, has_passphrase, auth_mode, sudo_password_mode, has_sudo_password)
-            SELECT id, name, host, port, username, auth_type, key_path, password, passphrase, remember_me, has_password, has_passphrase, auth_mode, sudo_password_mode, has_sudo_password
-            FROM connections_tfa_v10;
-            DROP TABLE connections_tfa_v10;
-        "#;
-        if let Err(e) = conn.execute_batch(rebuild) {
-            // 重建失败（罕见）：回滚重命名为原始表名，保持数据可用
-            let _ = conn.execute_batch("ALTER TABLE connections_tfa_v10 RENAME TO connections;");
-            return Err(format!("Failed to migrate connections (drop tfa columns): {}", e));
+    // SQLite is bundled with a version supporting DROP COLUMN. In-place DDL
+    // preserves unrelated columns, indexes and triggers. Never re-add obsolete
+    // v9 columns on startup, and never rename/drop the credentials table.
+    for column in ["tfa_enabled", "tfa_type"] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('connections') WHERE name=?1)",
+            [column], |row| row.get(0),
+        ).map_err(|e| format!("Failed to inspect connections schema: {}", e))?;
+        if exists {
+            conn.execute_batch(&format!("ALTER TABLE connections DROP COLUMN {};", column))
+                .map_err(|e| format!("Failed to remove obsolete connection marker: {}", e))?;
         }
     }
 
@@ -359,7 +327,7 @@ pub fn init_db_at(path: &std::path::Path) -> Result<Mutex<SqliteConn>, String> {
         [],
     ).map_err(|e| format!("Failed to update schema_version: {}", e))?;
 
-    Ok(Mutex::new(conn))
+    Ok(())
 }
 
 /// 凭据安全迁移（一次性，幂等）：把 connections 表中的历史明文 password/passphrase
@@ -1180,6 +1148,10 @@ impl KnownHostsManager {
         rows.filter_map(|r| r.ok()).collect()
     }
 }
+
+#[cfg(test)]
+#[path = "db_migration_tests.rs"]
+mod migration_tests;
 
 #[cfg(test)]
 mod tests {

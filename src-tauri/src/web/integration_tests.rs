@@ -13,13 +13,14 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use russh::server::{Auth as SshAuth, Handler as ServerHandler, Msg, Session as ServerSession};
 use russh::{Channel, ChannelId, CryptoVec, Pty};
+use russh_sftp::protocol::{FileAttributes, Handle as SftpHandle, OpenFlags, Status as SftpStatus, StatusCode};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -39,7 +40,10 @@ struct FixtureMetrics {
     shell_count: AtomicUsize,
     run_once_count: AtomicUsize,
     restart_count: AtomicUsize,
+    // -2: normal fixture, -1: omit SSH exit-status, >=0: force that status.
+    docker_exit_override: AtomicI32,
     next_shell_pid: AtomicUsize,
+    sftp_files: StdMutex<HashMap<String, Vec<u8>>>,
 }
 
 impl FixtureMetrics {
@@ -50,7 +54,9 @@ impl FixtureMetrics {
             shell_count: AtomicUsize::new(0),
             run_once_count: AtomicUsize::new(0),
             restart_count: AtomicUsize::new(0),
+            docker_exit_override: AtomicI32::new(-2),
             next_shell_pid: AtomicUsize::new(1000),
+            sftp_files: StdMutex::new(HashMap::new()),
         }
     }
 }
@@ -62,6 +68,54 @@ struct FixtureSshHandler {
     shell_pid: usize,
     env_vars: HashMap<String, String>,
     line_buf: String,
+    channels: HashMap<ChannelId, Channel<Msg>>,
+    sftp_channels: std::collections::HashSet<ChannelId>,
+}
+
+/// In-memory backing store, but actual SFTP packets over the loopback SSH2
+/// connection. APPEND deliberately ignores the client's offset as a real
+/// server does, so this fixture detects regressions to append-based retries.
+struct FixtureSftpHandler {
+    metrics: Arc<FixtureMetrics>,
+    handles: HashMap<String, (String, bool)>,
+}
+
+fn sftp_ok(id: u32) -> SftpStatus {
+    SftpStatus { id, status_code: StatusCode::Ok, error_message: String::new(), language_tag: "en".into() }
+}
+
+impl russh_sftp::server::Handler for FixtureSftpHandler {
+    type Error = StatusCode;
+
+    fn unimplemented(&self) -> Self::Error { StatusCode::OpUnsupported }
+
+    async fn open(&mut self, id: u32, filename: String, flags: OpenFlags, _attrs: FileAttributes) -> Result<SftpHandle, Self::Error> {
+        let mut files = self.metrics.sftp_files.lock().unwrap();
+        if !files.contains_key(&filename) && !flags.contains(OpenFlags::CREATE) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let data = files.entry(filename.clone()).or_default();
+        if flags.contains(OpenFlags::TRUNCATE) { data.clear(); }
+        let handle = uuid::Uuid::new_v4().to_string();
+        self.handles.insert(handle.clone(), (filename, flags.contains(OpenFlags::APPEND)));
+        Ok(SftpHandle { id, handle })
+    }
+
+    async fn write(&mut self, id: u32, handle: String, offset: u64, data: Vec<u8>) -> Result<SftpStatus, Self::Error> {
+        let (filename, append) = self.handles.get(&handle).ok_or(StatusCode::Failure)?;
+        let mut files = self.metrics.sftp_files.lock().unwrap();
+        let file = files.get_mut(filename).ok_or(StatusCode::NoSuchFile)?;
+        let start = if *append { file.len() } else { usize::try_from(offset).map_err(|_| StatusCode::Failure)? };
+        let end = start.checked_add(data.len()).filter(|end| *end <= 1024 * 1024).ok_or(StatusCode::Failure)?;
+        if file.len() < end { file.resize(end, 0); }
+        file[start..end].copy_from_slice(&data);
+        Ok(sftp_ok(id))
+    }
+
+    async fn close(&mut self, id: u32, handle: String) -> Result<SftpStatus, Self::Error> {
+        self.handles.remove(&handle).ok_or(StatusCode::Failure)?;
+        Ok(sftp_ok(id))
+    }
 }
 
 #[async_trait]
@@ -81,10 +135,28 @@ impl ServerHandler for FixtureSshHandler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         _session: &mut ServerSession,
     ) -> Result<bool, Self::Error> {
+        self.channels.insert(channel.id(), channel);
         Ok(true)
+    }
+
+    async fn subsystem_request(&mut self, channel: ChannelId, name: &str, session: &mut ServerSession) -> Result<(), Self::Error> {
+        if name == "sftp" {
+            if let Some(stream) = self.channels.remove(&channel) {
+                self.sftp_channels.insert(channel);
+                session.channel_success(channel);
+                russh_sftp::server::run(stream.into_stream(), FixtureSftpHandler {
+                    metrics: self.metrics.clone(), handles: HashMap::new(),
+                }).await;
+            } else {
+                session.channel_failure(channel);
+            }
+        } else {
+            session.channel_failure(channel);
+        }
+        Ok(())
     }
 
     async fn pty_request(
@@ -108,6 +180,7 @@ impl ServerHandler for FixtureSshHandler {
         channel: ChannelId,
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         self.metrics.shell_count.fetch_add(1, Ordering::SeqCst);
         self.shell_pid = self.metrics.next_shell_pid.fetch_add(1, Ordering::SeqCst) + 1;
         session.channel_success(channel);
@@ -122,6 +195,7 @@ impl ServerHandler for FixtureSshHandler {
         data: &[u8],
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        if self.sftp_channels.contains(&channel) { return Ok(()); }
         let text = String::from_utf8_lossy(data);
         for ch in text.chars() {
             if ch == '\r' || ch == '\n' {
@@ -191,8 +265,29 @@ impl ServerHandler for FixtureSshHandler {
         data: &[u8],
         session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel);
         let cmd = String::from_utf8_lossy(data).trim().to_string();
         session.channel_success(channel);
+
+        let forced_docker_exit = self.metrics.docker_exit_override.load(Ordering::SeqCst);
+        if forced_docker_exit >= -1 && cmd.starts_with("docker ") {
+            // Supply syntactically valid partial list output even on failure:
+            // callers must check the SSH result rather than assume data = success.
+            let partial = if cmd.starts_with("docker ps ") {
+                "abc123|||web|||nginx:1|||Up|||running|||80/tcp|||2026-12-05\n"
+            } else if cmd.starts_with("docker images ") {
+                "abc123|||nginx|||1|||10MB|||2026-12-05\n"
+            } else {
+                "partial Docker output\n"
+            };
+            session.data(channel, CryptoVec::from(partial.as_bytes().to_vec()));
+            if forced_docker_exit >= 0 {
+                session.exit_status_request(channel, forced_docker_exit as u32);
+            }
+            session.eof(channel);
+            session.close(channel);
+            return Ok(());
+        }
 
         let (stdout, stderr, exit_code): (String, String, u32) =
             if cmd.starts_with("uptime; free -m; df -h") {
@@ -303,6 +398,8 @@ async fn start_fixture_ssh_server() -> FixtureSshServer {
                 shell_pid: 0,
                 env_vars: HashMap::new(),
                 line_buf: String::new(),
+                channels: HashMap::new(),
+                sftp_channels: std::collections::HashSet::new(),
             };
             tokio::spawn(async move {
                 let _ = russh::server::run_stream(cfg, stream, handler).await;
@@ -488,6 +585,20 @@ async fn login_web(addr: SocketAddr, password: &str) -> (String, String) {
     (cookie, csrf)
 }
 
+async fn upload_binary_chunk(addr: SocketAddr, cookie: &str, csrf: &str, sid: &str, offset: u64, bytes: &[u8]) -> u16 {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST /api/transfer/upload?sessionId={}&remotePath=%2Fupload.bin&offset={} HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nX-CSRF-Token: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        sid, offset, addr, cookie, csrf, bytes.len(),
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(bytes).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(15), stream.read_to_end(&mut response)).await.unwrap().unwrap();
+    let response = String::from_utf8_lossy(&response);
+    response.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
 async fn invoke_web(
     addr: SocketAddr,
     cookie: &str,
@@ -506,6 +617,41 @@ async fn invoke_web(
     .await;
     let parsed: Value = serde_json::from_str(&reply.body).unwrap_or(json!({ "raw": reply.body }));
     (reply.status, parsed)
+}
+
+#[tokio::test]
+async fn binary_http_sftp_upload_retry_preserves_offset_and_session_ownership() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, "127.0.0.1", &ssh.host_key_type, &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+    let (other_cookie, other_csrf) = login_web(web.addr, &web.admin_password).await;
+    let (status, connection) = invoke_web(web.addr, &cookie, &csrf, "ssh_connect", json!({
+        "config": { "host": "127.0.0.1", "port": ssh.port, "username": ssh.username,
+            "password": ssh.password, "authMode": "direct_root", "cols": 80, "rows": 24 }
+    })).await;
+    assert_eq!(status, 200, "{connection}");
+    let sid = connection["data"].as_str().unwrap();
+    let first = [0, 255, 128, 1];
+    let second = [3, 0, 254, 127];
+    let tail = [9, 8, 7];
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 0, &first).await, 200);
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 4, &second).await, 200);
+    // A lost HTTP response makes the client repeat this exact chunk. The
+    // actual SFTP server must observe offset=4 and overwrite, not append.
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 4, &second).await, 200);
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, &csrf, sid, 8, &tail).await, 200);
+    let expected = [first.as_slice(), second.as_slice(), tail.as_slice()].concat();
+    assert_eq!(ssh.metrics.sftp_files.lock().unwrap().get("/upload.bin").unwrap(), &expected);
+    assert_eq!(upload_binary_chunk(web.addr, &other_cookie, &other_csrf, sid, 0, b"wrong owner").await, 403);
+    assert_eq!(upload_binary_chunk(web.addr, &cookie, "invalid-csrf", sid, 0, b"bad csrf").await, 403);
+    assert_eq!(ssh.metrics.sftp_files.lock().unwrap().get("/upload.bin").unwrap(), &expected);
+    let _ = invoke_web(web.addr, &cookie, &csrf, "ssh_disconnect", json!({"sessionId": sid})).await;
+    web._task.abort();
+    ssh._task.abort();
 }
 
 #[tokio::test]
@@ -1165,4 +1311,60 @@ async fn real_chrome_browser_reload_ssh_and_ai_terminal_e2e() {
         1,
         "browser reload must never re-execute the prior command"
     );
+}
+
+#[tokio::test]
+async fn real_ssh_docker_rejects_missing_status_and_failed_partial_output() {
+    let ssh = start_fixture_ssh_server().await;
+    let web = start_web_server(PathBuf::from("nonexistent")).await;
+    {
+        let conn = web.state.ctx.db.lock().unwrap();
+        KnownHostsManager::insert(&conn, "127.0.0.1", &ssh.host_key_type,
+            &ssh.host_key_fingerprint, &ssh.host_key_blob, 1).unwrap();
+    }
+    let (cookie, csrf) = login_web(web.addr, &web.admin_password).await;
+    let (status, connected) = invoke_web(web.addr, &cookie, &csrf, "ssh_connect", json!({
+        "config": { "configId": "srv-docker-status", "name": "Docker fixture",
+            "host": "127.0.0.1", "port": ssh.port, "username": ssh.username,
+            "password": ssh.password, "cols": 80, "rows": 24, "authMode": "direct_root" }
+    })).await;
+    assert_eq!(status, 200, "{connected}");
+    let sid = connected["data"].as_str().unwrap();
+    let calls = [
+        ("server_docker_container_list", json!({})),
+        ("server_docker_image_list", json!({})),
+        ("server_docker_container_action", json!({"containerId":"web", "action":"restart"})),
+        ("server_docker_container_remove", json!({"containerId":"web", "force":false})),
+        ("server_docker_container_logs", json!({"containerId":"web", "lines":10})),
+        ("server_docker_image_remove", json!({"imageId":"nginx:1"})),
+        ("server_docker_container_commit", json!({"containerId":"web", "imageName":"app:1",
+            "message":"", "mode":"direct", "exportCmd":"", "exportExpose":""})),
+        ("server_docker_image_pull", json!({"imageName":"nginx:1"})),
+        ("server_docker_image_load", json!({"filePath":"/tmp/fixture.tar"})),
+        ("server_docker_image_run", json!({"imageName":"nginx:1", "runArgs":"-d"})),
+    ];
+    for forced in [-1, 7, 0] {
+        ssh.metrics.docker_exit_override.store(forced, Ordering::SeqCst);
+        for (command, original_args) in &calls {
+            let mut args = original_args.clone();
+            args["sessionId"] = json!(sid);
+            let (status, result) = invoke_web(web.addr, &cookie, &csrf, command, args).await;
+            if forced == 0 {
+                assert_eq!(status, 200, "{command}: {result}");
+            } else {
+                assert_eq!(status, 400, "{command} must reject exit {forced}: {result}");
+                let error = result["error"].as_str().unwrap();
+                assert!(error.contains(if forced < 0 { "outcome is unknown" } else { "exit 7" }), "{command}: {error}");
+            }
+        }
+        for command in ["server_docker_container_batch_action", "server_docker_container_batch_remove"] {
+            let (status, result) = invoke_web(web.addr, &cookie, &csrf, command,
+                json!({"sessionId":sid, "containerIds":["web"], "action":"restart", "force":false})).await;
+            assert_eq!(status, 200, "{command}: {result}");
+            assert_eq!(result["data"][0]["ok"], json!(forced == 0), "{command}: {result}");
+        }
+    }
+    invoke_web(web.addr, &cookie, &csrf, "ssh_disconnect", json!({"sessionId":sid})).await;
+    ssh._task.abort();
+    web._task.abort();
 }

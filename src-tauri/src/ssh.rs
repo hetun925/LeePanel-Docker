@@ -15,7 +15,101 @@ use crate::{DbPool, HostKeyPending};
 /// Hard cap for each captured exec stream. The MCP layer applies its own
 /// smaller output limit; this bound protects every caller from unbounded
 /// remote output while still leaving room for normal log/status reads.
-const MAX_EXEC_STREAM_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_EXEC_STREAM_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FILE_PREVIEW_BYTES: u64 = 1024 * 1024;
+
+/// Quote one POSIX shell argument. Quote the complete script again when it is
+/// passed to `sh -c`; quoting an inner argument does not protect a double-quoted
+/// outer script from command substitution.
+fn remote_arg(value: &str) -> Result<String, String> {
+    if value.contains('\0') {
+        return Err("NUL bytes are not allowed in remote arguments".to_string());
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+fn chmod_command(mode: &str, paths: &[&str]) -> Result<String, String> {
+    if !(3..=4).contains(&mode.len()) || !mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return Err("Permissions must be three or four octal digits (for example 755 or 0644)".to_string());
+    }
+    let paths = paths.iter().map(|path| remote_arg(path)).collect::<Result<Vec<_>, _>>()?;
+    if paths.is_empty() {
+        return Err("No paths supplied".to_string());
+    }
+    Ok(format!("chmod {} -- {}", mode, paths.join(" ")))
+}
+
+fn archive_operand(path: &str) -> Result<String, String> {
+    remote_arg(&if path.starts_with('-') { format!("./{}", path) } else { path.to_string() })
+}
+
+fn compress_command(paths: &[String], output: &str, format: &str) -> Result<String, String> {
+    let first = paths.first().ok_or("No paths to compress")?;
+    let (parent, _) = first.rsplit_once('/').unwrap_or((".", first));
+    let parent = if parent.is_empty() { "/" } else { parent };
+    let mut names = Vec::new();
+    for path in paths {
+        let (path_parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let path_parent = if path_parent.is_empty() { "/" } else { path_parent };
+        if path_parent != parent || name.is_empty() || name == "." || name == ".." {
+            return Err("Archive inputs must be files in the same directory".to_string());
+        }
+        names.push(remote_arg(&format!("./{}", name))?);
+    }
+    let output = archive_operand(output)?;
+    let parent = remote_arg(parent)?;
+    let names = names.join(" ");
+    match format {
+        "tar.gz" => Ok(format!("tar -czvf {} -C {} -- {} 2>&1", output, parent, names)),
+        "tar.bz2" => Ok(format!("tar -cjvf {} -C {} -- {} 2>&1", output, parent, names)),
+        "zip" => {
+            let script = format!("cd -- {} && zip -r {} -- {} 2>&1", parent, output, names);
+            Ok(format!("bash -c {}", remote_arg(&script)?))
+        }
+        _ => Err(format!("Unsupported format: {}", format)),
+    }
+}
+
+fn extract_command(archive_path: &str, dest_dir: &str) -> Result<String, String> {
+    let archive = archive_operand(archive_path)?;
+    let dest = remote_arg(dest_dir)?;
+    let flags = if archive_path.ends_with(".tar.gz") || archive_path.ends_with(".tgz") { "-xzvf" }
+        else if archive_path.ends_with(".tar.bz2") || archive_path.ends_with(".tbz2") { "-xjvf" }
+        else if archive_path.ends_with(".tar.xz") || archive_path.ends_with(".txz") { "-xJvf" }
+        else if archive_path.ends_with(".tar") { "-xvf" }
+        else if archive_path.ends_with(".zip") { return Ok(format!("unzip -o {} -d {} 2>&1", archive, dest)); }
+        else { return Err(format!("Unsupported archive format: {}", archive_path)); };
+    Ok(format!("tar {} {} -C {} 2>&1", flags, archive, dest))
+}
+
+fn write_file_fallback_command(path: &str, content: &[u8]) -> Result<String, String> {
+    use base64::Engine as _;
+    let content = base64::engine::general_purpose::STANDARD.encode(content);
+    // mktemp prevents predictable-file/symlink attacks. Preserve the write/mv
+    // exit status even when cleanup succeeds; the trap also runs on errors.
+    let script = format!(
+        "umask 077; tmp=$(mktemp /tmp/leepanel-write.XXXXXXXXXX) || exit 1; trap 'rm -f -- \"$tmp\"' EXIT; printf '%s' '{}' | base64 -d > \"$tmp\" && mv -f -- \"$tmp\" {}",
+        content, remote_arg(path)?
+    );
+    Ok(format!("bash -c {}", remote_arg(&script)?))
+}
+
+async fn read_file_preview<R: tokio::io::AsyncRead + Unpin>(reader: R) -> Result<String, String> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    reader.take(MAX_FILE_PREVIEW_BYTES).read_to_end(&mut bytes).await
+        .map_err(|e| format!("Failed to read file: {}", e))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn write_chunk_at<W: tokio::io::AsyncWrite + tokio::io::AsyncSeek + Unpin>(
+    file: &mut W, data: &[u8], offset: u64,
+) -> Result<(), String> {
+    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    file.seek(std::io::SeekFrom::Start(offset)).await.map_err(|e| format!("Seek failed: {}", e))?;
+    file.write_all(data).await.map_err(|e| format!("Write failed: {}", e))?;
+    file.shutdown().await.map_err(|e| format!("Failed to finalize: {}", e))
+}
 
 // ===== SSH Response Cache =====
 
@@ -715,18 +809,9 @@ impl SshManager {
 
     pub async fn read_file(&self, session_id: &str, path: &str) -> Result<String, String> {
         let sftp = self.open_sftp(session_id).await?;
-        use tokio::io::AsyncReadExt;
-        let mut file = sftp.open(path).await
+        let file = sftp.open(path).await
             .map_err(|e| format!("Failed to open file: {}", e))?;
-        let mut content = Vec::new();
-        file.read_to_end(&mut content).await
-            .map_err(|e| format!("Failed to read file: {}", e))?;
-        // Don't close SFTP session - keep it alive for reuse via cache
-        if content.len() > 1024 * 1024 {
-            Ok(String::from_utf8_lossy(&content[..1024 * 1024]).to_string())
-        } else {
-            Ok(String::from_utf8_lossy(&content).to_string())
-        }
+        read_file_preview(file).await
     }
 
     pub async fn write_file(&self, session_id: &str, path: &str, content: &str) -> Result<(), String> {
@@ -744,11 +829,12 @@ impl SshManager {
 
     pub async fn delete_file(&self, session_id: &str, path: &str, is_dir: bool) -> Result<String, String> {
         let cmd = if is_dir {
-            format!("rm -rfv '{}'", path.replace('\'', "'\\''"))
+            format!("rm -rfv -- '{}'", path.replace('\'', "'\\''"))
         } else {
-            format!("rm -fv '{}'", path.replace('\'', "'\\''"))
+            format!("rm -fv -- '{}'", path.replace('\'', "'\\''"))
         };
-        let (stdout, stderr, _) = self.exec_with_output(session_id, &cmd, 60).await?;
+        let (stdout, stderr, code) = self.exec_with_output(session_id, &cmd, 60).await?;
+        if code != 0 { return Err(format!("Remote file operation failed (exit {}): {}", code, stderr.trim())); }
         Ok(format!("{}{}", stdout, stderr))
     }
 
@@ -763,19 +849,20 @@ impl SshManager {
             return Ok(String::new());
         }
 
-        // Build rm command: rm -rfv 'file1' 'file2' 'file3' ...
+        // Build rm command: rm -rfv -- 'file1' 'file2' 'file3' ...
         let escaped_paths: Vec<String> = paths
             .iter()
             .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
             .collect();
 
         let cmd = if is_dir {
-            format!("rm -rfv {}", escaped_paths.join(" "))
+            format!("rm -rfv -- {}", escaped_paths.join(" "))
         } else {
-            format!("rm -fv {}", escaped_paths.join(" "))
+            format!("rm -fv -- {}", escaped_paths.join(" "))
         };
 
-        let (stdout, stderr, _) = self.exec_with_output(session_id, &cmd, 60).await?;
+        let (stdout, stderr, code) = self.exec_with_output(session_id, &cmd, 60).await?;
+        if code != 0 { return Err(format!("Remote file operation failed (exit {}): {}", code, stderr.trim())); }
         Ok(format!("{}{}", stdout, stderr))
     }
 
@@ -809,7 +896,7 @@ impl SshManager {
         for (old_path, new_path) in renames {
             let safe_old = old_path.replace('\'', "'\\''");
             let safe_new = new_path.replace('\'', "'\\''");
-            let cmd = format!("mv '{}' '{}'", safe_old, safe_new);
+            let cmd = format!("mv -- '{}' '{}'", safe_old, safe_new);
 
             let (_, stderr, exit_code) = self.exec_with_output(session_id, &cmd, 10).await?;
             if exit_code != 0 {
@@ -839,21 +926,22 @@ impl SshManager {
         let safe_dest = dest_dir.replace('\'', "'\\''");
 
         let cmd = if is_move {
-            // mv -v file1 file2 ... dir/
-            format!("mv -v {} '{}'", escaped_sources.join(" "), safe_dest)
+            // mv -v -- file1 file2 ... dir/
+            format!("mv -v -- {} '{}'", escaped_sources.join(" "), safe_dest)
         } else {
-            // cp -v file1 file2 ... dir/
-            format!("cp -v {} '{}'", escaped_sources.join(" "), safe_dest)
+            // cp -v -- file1 file2 ... dir/
+            format!("cp -v -- {} '{}'", escaped_sources.join(" "), safe_dest)
         };
 
-        let (stdout, stderr, _) = self.exec_with_output(session_id, &cmd, 60).await?;
+        let (stdout, stderr, code) = self.exec_with_output(session_id, &cmd, 60).await?;
+        if code != 0 { return Err(format!("Remote file operation failed (exit {}): {}", code, stderr.trim())); }
         Ok(format!("{}{}", stdout, stderr))
     }
 
     pub async fn copy_file(&self, session_id: &str, src: &str, dst: &str, app_handle: &AppHandle) -> Result<(), String> {
         let safe_src = src.replace('\'', "'\\''");
         let safe_dst = dst.replace('\'', "'\\''");
-        let cmd = format!("cp -v '{}' '{}' 2>&1", safe_src, safe_dst);
+        let cmd = format!("cp -v -- '{}' '{}' 2>&1", safe_src, safe_dst);
 
         let _ = app_handle.emit("copy-progress", serde_json::json!({
             "sessionId": session_id,
@@ -866,8 +954,17 @@ impl SshManager {
         let (mut channel, _) = session_exec_channel(&session, &cmd).await?;
 
         let mut stderr = String::new();
+        let mut stderr_truncated = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
         loop {
-            match channel.wait().await {
+            let message = match tokio::time::timeout_at(deadline, channel.wait()).await {
+                Ok(message) => message,
+                Err(_) => {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                    return Err("Copy timed out; remote outcome unknown".to_string());
+                }
+            };
+            match message {
                 Some(ChannelMsg::Data { data }) => {
                     let text = String::from_utf8_lossy(&data);
                     for line in text.lines() {
@@ -883,7 +980,7 @@ impl SshManager {
                 Some(ChannelMsg::ExtendedData { data, ext }) => {
                     if ext == 1 {
                         let text = String::from_utf8_lossy(&data);
-                        stderr.push_str(&text);
+                        append_bounded_output(&mut stderr, text.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                         for line in text.lines() {
                             if !line.trim().is_empty() {
                                 let _ = app_handle.emit("copy-progress", serde_json::json!({
@@ -908,7 +1005,7 @@ impl SshManager {
                     return Ok(());
                 }
                 Some(ChannelMsg::Eof) => {}
-                None => return Err("Connection lost during copy".to_string()),
+                Some(ChannelMsg::Close) | None => return Err("Connection closed before copy exit status was received".to_string()),
                 _ => {}
             }
         }
@@ -917,8 +1014,8 @@ impl SshManager {
     pub async fn copy_dir(&self, session_id: &str, src: &str, dst: &str, app_handle: &AppHandle) -> Result<(), String> {
         let safe_src = src.replace('\'', "'\\''");
         let safe_dst = dst.replace('\'', "'\\''");
-        // Use cp -rvT to copy directory contents directly (not into existing dir), verbose for progress
-        let cmd = format!("cp -rvT '{}' '{}' 2>&1", safe_src, safe_dst);
+        // Use cp -rvT -- to copy directory contents directly (not into existing dir), verbose for progress
+        let cmd = format!("cp -rvT -- '{}' '{}' 2>&1", safe_src, safe_dst);
 
         let _ = app_handle.emit("copy-progress", serde_json::json!({
             "sessionId": session_id,
@@ -931,8 +1028,17 @@ impl SshManager {
         let (mut channel, _) = session_exec_channel(&session, &cmd).await?;
 
         let mut stderr = String::new();
+        let mut stderr_truncated = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
         loop {
-            match channel.wait().await {
+            let message = match tokio::time::timeout_at(deadline, channel.wait()).await {
+                Ok(message) => message,
+                Err(_) => {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                    return Err("Copy timed out; remote outcome unknown".to_string());
+                }
+            };
+            match message {
                 Some(ChannelMsg::Data { data }) => {
                     let text = String::from_utf8_lossy(&data);
                     for line in text.lines() {
@@ -948,7 +1054,7 @@ impl SshManager {
                 Some(ChannelMsg::ExtendedData { data, ext }) => {
                     if ext == 1 {
                         let text = String::from_utf8_lossy(&data);
-                        stderr.push_str(&text);
+                        append_bounded_output(&mut stderr, text.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                         for line in text.lines() {
                             if !line.trim().is_empty() {
                                 let _ = app_handle.emit("copy-progress", serde_json::json!({
@@ -973,42 +1079,15 @@ impl SshManager {
                     return Ok(());
                 }
                 Some(ChannelMsg::Eof) => {}
-                None => return Err("Connection lost during copy".to_string()),
+                Some(ChannelMsg::Close) | None => return Err("Connection closed before copy exit status was received".to_string()),
                 _ => {}
             }
         }
     }
 
     pub async fn set_permissions(&self, session_id: &str, path: &str, mode: &str) -> Result<(), String> {
-        let cmd = format!("chmod {} '{}'", mode, path.replace('\'', "'\\''"));
-        // 权限模型 v8：统一 sudo 包装
         let session = self.get_session(session_id)?;
-        let (mut channel, _) = session_exec_channel(&session, &cmd).await?;
-
-        let mut stderr = String::new();
-        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(10);
-        loop {
-            tokio::select! {
-                msg = channel.wait() => {
-                    match msg {
-                        Some(ChannelMsg::ExtendedData { data, ext }) => {
-                            if ext == 1 {
-                                stderr.push_str(&String::from_utf8_lossy(&data));
-                            }
-                        }
-                        Some(ChannelMsg::Data { .. }) | Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
-                        _ => {}
-                    }
-                }
-                _ = tokio::time::sleep_until(deadline) => break,
-            }
-        }
-
-        if stderr.is_empty() {
-            Ok(())
-        } else {
-            Err(format!("chmod error: {}", stderr.trim()))
-        }
+        session_set_permissions(&session, path, mode).await
     }
 
     /// Batch set permissions for multiple files using chmod command
@@ -1022,12 +1101,7 @@ impl SshManager {
             return Ok(());
         }
 
-        let escaped_paths: Vec<String> = paths
-            .iter()
-            .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
-            .collect();
-
-        let cmd = format!("chmod {} {}", mode, escaped_paths.join(" "));
+        let cmd = chmod_command(mode, &paths.iter().map(String::as_str).collect::<Vec<_>>())?;
 
         let (_, stderr, exit_code) = self.exec_with_output(session_id, &cmd, 10).await?;
         if exit_code != 0 {
@@ -1058,7 +1132,9 @@ impl SshManager {
         channel.exec(true, cmd).await.map_err(|e| format!("Exec failed: {}", e))?;
 
         let mut output = String::new();
+        let mut output_truncated = false;
         let mut stderr = String::new();
+        let mut stderr_truncated = false;
         let mut exit_code: Option<u32> = None;
         let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(10);
         loop {
@@ -1066,10 +1142,10 @@ impl SshManager {
                 msg = channel.wait() => {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
-                            output.push_str(&String::from_utf8_lossy(&data));
+                            append_bounded_output(&mut output, &data, MAX_EXEC_STREAM_BYTES, &mut output_truncated);
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            stderr.push_str(&String::from_utf8_lossy(&data));
+                            append_bounded_output(&mut stderr, &data, MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
                             exit_code = Some(exit_status);
@@ -1094,50 +1170,15 @@ impl SshManager {
         format: &str,
         app_handle: &AppHandle,
     ) -> Result<(), String> {
-        if paths.is_empty() {
-            return Err("No paths to compress".to_string());
-        }
-
-        // Get the common parent directory and relative paths
-        let first_path = &paths[0];
-        let parent_dir = std::path::Path::new(first_path)
-            .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or(".".to_string());
-        
-        // Extract relative filenames from full paths
-        let rel_names: Vec<String> = paths
-            .iter()
-            .map(|p| {
-                std::path::Path::new(p)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.clone())
-            })
-            .collect();
-
-        let safe_output = output.replace('\'', "'\\''");
-        let safe_parent = parent_dir.replace('\'', "'\\''");
-        let safe_names: Vec<String> = rel_names
-            .iter()
-            .map(|n| format!("'{}'", n.replace('\'', "'\\''")))
-            .collect();
-        let names_str = safe_names.join(" ");
-
-        // 权限模型 v8：tar 用 -C 单命令（sudo 前缀可直接作用于整条）；
-        // zip 无 -C 等价，用 bash -c 包装成单命令（sudo -S bash -c "..." 整条以 root 执行）
-        let cmd = match format {
-            "tar.gz" => format!("tar -czvf '{}' -C '{}' {} 2>&1", safe_output, safe_parent, names_str),
-            "zip" => format!("bash -c \"cd '{}' && zip -r '{}' {} 2>&1\"", safe_parent, safe_output, names_str),
-            "tar.bz2" => format!("tar -cjvf '{}' -C '{}' {} 2>&1", safe_output, safe_parent, names_str),
-            _ => return Err(format!("Unsupported format: {}", format)),
-        };
+        let cmd = compress_command(paths, output, format)?;
 
         // 权限模型 v8：统一 sudo 包装
         let session = self.get_session(session_id)?;
         let (mut channel, _) = session_exec_channel(&session, &cmd).await?;
 
         let mut stderr = String::new();
+        let mut stderr_truncated = false;
+        let mut exit_ok = false;
         let deadline =
             tokio::time::Instant::now() + tokio::time::Duration::from_secs(300);
         loop {
@@ -1146,7 +1187,7 @@ impl SshManager {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
                             let text = String::from_utf8_lossy(&data);
-                            stderr.push_str(&text);
+                            append_bounded_output(&mut stderr, text.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                             for line in text.lines() {
                                 if !line.trim().is_empty() {
                                     let _ = app_handle.emit("archive-progress", serde_json::json!({
@@ -1160,7 +1201,7 @@ impl SshManager {
                         Some(ChannelMsg::ExtendedData { data, ext }) => {
                             if ext == 1 {
                                 let text = String::from_utf8_lossy(&data);
-                                stderr.push_str(&text);
+                                append_bounded_output(&mut stderr, text.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                                 for line in text.lines() {
                                     if !line.trim().is_empty() {
                                         let _ = app_handle.emit("archive-progress", serde_json::json!({
@@ -1172,17 +1213,20 @@ impl SshManager {
                                 }
                             }
                         }
-                        Some(ChannelMsg::ExitStatus { .. })
-                        | Some(ChannelMsg::Eof)
-                        | Some(ChannelMsg::Close)
-                        | None => break,
+                        Some(ChannelMsg::ExitStatus { exit_status }) => { exit_ok = exit_status == 0; }
+                        Some(ChannelMsg::Close) | None => break,
                         _ => {}
                     }
                 }
                 _ = tokio::time::sleep_until(deadline) => {
-                    return Err("Compress operation timed out".to_string());
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                    return Err("Compress operation timed out; remote outcome unknown".to_string());
                 }
             }
+        }
+
+        if !exit_ok {
+            return Err(format!("Compression failed or exit status unavailable: {}", stderr.trim()));
         }
 
         // Emit completion
@@ -1203,23 +1247,7 @@ impl SshManager {
         dest_dir: &str,
         app_handle: &AppHandle,
     ) -> Result<(), String> {
-        let safe_archive = archive_path.replace('\'', "'\\' '");
-        let safe_dest = dest_dir.replace('\'', "'\\' '");
-
-        // Detect format by extension and extract directly to destination
-        let cmd = if archive_path.ends_with(".tar.gz") || archive_path.ends_with(".tgz") {
-            format!("tar -xzvf '{}' -C '{}' 2>&1", safe_archive, safe_dest)
-        } else if archive_path.ends_with(".tar.bz2") || archive_path.ends_with(".tbz2") {
-            format!("tar -xjvf '{}' -C '{}' 2>&1", safe_archive, safe_dest)
-        } else if archive_path.ends_with(".tar.xz") || archive_path.ends_with(".txz") {
-            format!("tar -xJvf '{}' -C '{}' 2>&1", safe_archive, safe_dest)
-        } else if archive_path.ends_with(".tar") {
-            format!("tar -xvf '{}' -C '{}' 2>&1", safe_archive, safe_dest)
-        } else if archive_path.ends_with(".zip") {
-            format!("unzip -o '{}' -d '{}' 2>&1", safe_archive, safe_dest)
-        } else {
-            return Err(format!("Unsupported archive format: {}", archive_path));
-        };
+        let cmd = extract_command(archive_path, dest_dir)?;
 
         // Execute extract command (tar/unzip will create dest dir if needed with -C/-d)
         // 权限模型 v8：统一 sudo 包装
@@ -1227,7 +1255,8 @@ impl SshManager {
         let (mut channel, _) = session_exec_channel(&session, &cmd).await?;
 
         let mut stderr = String::new();
-        let mut exit_ok = true;
+        let mut stderr_truncated = false;
+        let mut exit_ok = false;
         let deadline =
             tokio::time::Instant::now() + tokio::time::Duration::from_secs(300);
         loop {
@@ -1236,7 +1265,7 @@ impl SshManager {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
                             let text = String::from_utf8_lossy(&data);
-                            stderr.push_str(&text);
+                            append_bounded_output(&mut stderr, text.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                             for line in text.lines() {
                                 if !line.trim().is_empty() {
                                     let _ = app_handle.emit("archive-progress", serde_json::json!({
@@ -1250,7 +1279,7 @@ impl SshManager {
                         Some(ChannelMsg::ExtendedData { data, ext }) => {
                             if ext == 1 {
                                 let text = String::from_utf8_lossy(&data);
-                                stderr.push_str(&text);
+                                append_bounded_output(&mut stderr, text.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                                 for line in text.lines() {
                                     if !line.trim().is_empty() {
                                         let _ = app_handle.emit("archive-progress", serde_json::json!({
@@ -1265,12 +1294,13 @@ impl SshManager {
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
                             exit_ok = exit_status == 0;
                         }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                        Some(ChannelMsg::Close) | None => break,
                         _ => {}
                     }
                 }
                 _ = tokio::time::sleep_until(deadline) => {
-                    return Err("Extract operation timed out".to_string());
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                    return Err("Extract operation timed out; remote outcome unknown".to_string());
                 }
             }
         }
@@ -1307,7 +1337,7 @@ impl SshManager {
         let safe_url = url.replace('\'', "'\\''");
         // Use -f to fail on HTTP errors, -S to show errors even with -s/-#
         let cmd = format!(
-            "curl -L -f -S -# -o '{}' '{}'",
+            "curl -L -f -S -# -o '{}' -- '{}'",
             safe_dest, safe_url
         );
         // 权限模型 v8：统一 sudo 包装（curl 写远程目标目录可能需要 root）
@@ -1316,19 +1346,21 @@ impl SshManager {
 
         let mut stdout_buf = String::new();
         let mut stderr_buf = String::new();
-        let mut exit_ok = true;
+        let mut stdout_truncated = false;
+        let mut stderr_truncated = false;
+        let mut exit_ok = false;
         let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(3600);
         loop {
             tokio::select! {
                 msg = channel.wait() => {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
-                            stdout_buf.push_str(&String::from_utf8_lossy(&data));
+                            append_bounded_output(&mut stdout_buf, &data, MAX_EXEC_STREAM_BYTES, &mut stdout_truncated);
                         }
                         Some(ChannelMsg::ExtendedData { data, ext }) => {
                             if ext == 1 {
                                 let chunk = String::from_utf8_lossy(&data);
-                                stderr_buf.push_str(&chunk);
+                                append_bounded_output(&mut stderr_buf, chunk.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                                 // curl -# outputs progress lines like: ## 45.2%
                                 for line in chunk.split('\r') {
                                     let line = line.trim();
@@ -1345,11 +1377,14 @@ impl SshManager {
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
                             exit_ok = exit_status == 0;
                         }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                        Some(ChannelMsg::Close) | None => break,
                         _ => {}
                     }
                 }
-                _ = tokio::time::sleep_until(deadline) => break,
+                _ = tokio::time::sleep_until(deadline) => {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                    return Err("Download operation timed out; remote outcome unknown".to_string());
+                },
             }
         }
 
@@ -1448,24 +1483,8 @@ impl SshManager {
         data: &[u8],
         offset: u64,
     ) -> Result<(), String> {
-        let sftp = self.open_sftp(session_id).await?;
-
-        use russh_sftp::protocol::OpenFlags;
-        let mut file = if offset == 0 {
-            sftp.create(remote_path).await
-        } else {
-            sftp.open_with_flags(remote_path, OpenFlags::APPEND | OpenFlags::WRITE).await
-        }.map_err(|e| format!("Failed to open file: {}", e))?;
-
-        use tokio::io::AsyncWriteExt;
-        file.write_all(data)
-            .await
-            .map_err(|e| format!("Write failed: {}", e))?;
-        file.shutdown()
-            .await
-            .map_err(|e| format!("Failed to finalize: {}", e))?;
-
-        Ok(())
+        let session = self.get_session(session_id)?;
+        session_upload_chunk(&session, remote_path, data, offset).await
     }
 
     pub async fn disconnect(&self, session_id: &str) -> Result<(), String> {
@@ -1679,21 +1698,29 @@ pub async fn session_stat_file(session: &SshSession, path: &str) -> Result<serde
     }))
 }
 
+pub async fn session_upload_chunk(session: &SshSession, remote_path: &str, data: &[u8], offset: u64) -> Result<(), String> {
+    use russh_sftp::protocol::OpenFlags;
+    let sftp = session_open_sftp(session).await?;
+    // APPEND ignores the requested offset and corrupts a file when an upload
+    // chunk is retried after a lost HTTP response. Seek and overwrite instead.
+    let mut file = if offset == 0 {
+        sftp.create(remote_path).await
+    } else {
+        sftp.open_with_flags(remote_path, OpenFlags::WRITE).await
+    }.map_err(|e| format!("Failed to open file: {}", e))?;
+    write_chunk_at(&mut file, data, offset).await
+}
+
 pub async fn session_read_file(session: &SshSession, path: &str) -> Result<String, String> {
-    use tokio::io::AsyncReadExt;
     // 1) 首选 SFTP 直读（快、无额外依赖）
     let sftp = match session_open_sftp(session).await {
         Ok(s) => s,
         Err(_) => return session_read_file_exec(session, path).await,
     };
     let open = sftp.open(path).await;
-    if let Ok(mut file) = open {
-        let mut buf = Vec::new();
-        if file.read_to_end(&mut buf).await.is_ok() {
-            if buf.len() > 1024 * 1024 {
-                return Ok(String::from_utf8_lossy(&buf[..1024 * 1024]).to_string());
-            }
-            return Ok(String::from_utf8_lossy(&buf).to_string());
+    if let Ok(file) = open {
+        if let Ok(preview) = read_file_preview(file).await {
+            return Ok(preview);
         }
         // 读失败 → 落到 exec 兜底
     }
@@ -1706,7 +1733,7 @@ pub async fn session_read_file(session: &SshSession, path: &str) -> Result<Strin
 /// 权限失败时无法区分"空文件"与"无权限"。
 async fn session_read_file_exec(session: &SshSession, path: &str) -> Result<String, String> {
     let safe = path.replace('\'', "'\\''");
-    let cmd = format!("head -c 1048576 '{}' 2>&1", safe);
+    let cmd = format!("head -c 1048576 -- '{}' 2>&1", safe);
     let (stdout, _, code) = session_exec_with_output(session, &cmd, 15).await?;
     if code != 0 {
         return Err(format!("Failed to read file: {}", stdout.trim()));
@@ -1716,26 +1743,28 @@ async fn session_read_file_exec(session: &SshSession, path: &str) -> Result<Stri
 
 pub async fn session_delete_file(session: &SshSession, path: &str, is_dir: bool) -> Result<String, String> {
     let cmd = if is_dir {
-        format!("rm -rfv '{}'", path.replace('\'', "'\\''"))
+        format!("rm -rfv -- '{}'", path.replace('\'', "'\\''"))
     } else {
-        format!("rm -fv '{}'", path.replace('\'', "'\\''"))
+        format!("rm -fv -- '{}'", path.replace('\'', "'\\''"))
     };
-    let (stdout, stderr, _) = session_exec_with_output(session, &cmd, 60).await?;
+    let (stdout, stderr, code) = session_exec_with_output(session, &cmd, 60).await?;
+    if code != 0 { return Err(format!("Remote file operation failed (exit {}): {}", code, stderr.trim())); }
     Ok(format!("{}{}", stdout, stderr))
 }
 
 pub async fn session_delete_files_batch(session: &SshSession, paths: &[String], is_dir: bool) -> Result<String, String> {
     if paths.is_empty() { return Ok(String::new()); }
     let escaped: Vec<String> = paths.iter().map(|p| format!("'{}'", p.replace('\'', "'\\''"))).collect();
-    let cmd = if is_dir { format!("rm -rfv {}", escaped.join(" ")) } else { format!("rm -fv {}", escaped.join(" ")) };
-    let (stdout, stderr, _) = session_exec_with_output(session, &cmd, 60).await?;
+    let cmd = if is_dir { format!("rm -rfv -- {}", escaped.join(" ")) } else { format!("rm -fv -- {}", escaped.join(" ")) };
+    let (stdout, stderr, code) = session_exec_with_output(session, &cmd, 60).await?;
+    if code != 0 { return Err(format!("Remote file operation failed (exit {}): {}", code, stderr.trim())); }
     Ok(format!("{}{}", stdout, stderr))
 }
 
 pub async fn session_create_dir(session: &SshSession, path: &str) -> Result<(), String> {
     // ponytail: use `mkdir -p` via SSH exec — SFTP create_dir fails when parent dirs don't exist
     let escaped = path.replace('\'', "'\\''");
-    let (_, _, code) = session_exec_with_output(session, &format!("mkdir -p '{}'", escaped), 10).await?;
+    let (_, _, code) = session_exec_with_output(session, &format!("mkdir -p -- '{}'", escaped), 10).await?;
     if code != 0 { return Err(format!("mkdir -p failed with exit code {}", code)); }
     Ok(())
 }
@@ -1745,7 +1774,7 @@ pub async fn session_rename_file(session: &SshSession, old_path: &str, new_path:
     // 且与批量重命名（session_rename_files_batch 走 mv）保持一致；
     // mv 走 session_exec_with_output 自动获得 sudo（auth_mode=sudo 时）。
     let cmd = format!(
-        "mv '{}' '{}'",
+        "mv -- '{}' '{}'",
         old_path.replace('\'', "'\\''"),
         new_path.replace('\'', "'\\''")
     );
@@ -1758,7 +1787,7 @@ pub async fn session_rename_file(session: &SshSession, old_path: &str, new_path:
 
 pub async fn session_rename_files_batch(session: &SshSession, renames: &[(String, String)]) -> Result<(), String> {
     for (old_path, new_path) in renames {
-        let cmd = format!("mv '{}' '{}'", old_path.replace('\'', "'\\''"), new_path.replace('\'', "'\\''"));
+        let cmd = format!("mv -- '{}' '{}'", old_path.replace('\'', "'\\''"), new_path.replace('\'', "'\\''"));
         let (_, stderr, code) = session_exec_with_output(session, &cmd, 10).await?;
         if code != 0 { return Err(format!("Rename failed for {}: {}", old_path, stderr)); }
     }
@@ -1770,22 +1799,32 @@ pub async fn session_copy_files_batch(session: &SshSession, sources: &[String], 
     let escaped: Vec<String> = sources.iter().map(|s| format!("'{}'", s.replace('\'', "'\\''"))).collect();
     let safe_dest = dest_dir.replace('\'', "'\\''");
     let cmd = if is_move {
-        format!("mv -v {} '{}'", escaped.join(" "), safe_dest)
+        format!("mv -v -- {} '{}'", escaped.join(" "), safe_dest)
     } else {
-        format!("cp -v {} '{}'", escaped.join(" "), safe_dest)
+        format!("cp -v -- {} '{}'", escaped.join(" "), safe_dest)
     };
-    let (stdout, stderr, _) = session_exec_with_output(session, &cmd, 60).await?;
+    let (stdout, stderr, code) = session_exec_with_output(session, &cmd, 60).await?;
+    if code != 0 { return Err(format!("Remote file operation failed (exit {}): {}", code, stderr.trim())); }
     Ok(format!("{}{}", stdout, stderr))
 }
 
 pub async fn session_copy_file(session: &SshSession, session_id: &str, src: &str, dst: &str, app_handle: &AppHandle) -> Result<(), String> {
-    let cmd = format!("cp -v '{}' '{}' 2>&1", src.replace('\'', "'\\''"), dst.replace('\'', "'\\''"));
+    let cmd = format!("cp -v -- '{}' '{}' 2>&1", src.replace('\'', "'\\''"), dst.replace('\'', "'\\''"));
     let _ = app_handle.emit("copy-progress", serde_json::json!({"sessionId": session_id, "line": format!("$ {}", cmd), "status": "copying"}));
     // 权限模型 v8：统一 sudo 包装
     let (mut channel, _) = session_exec_channel(session, &cmd).await?;
     let mut stderr = String::new();
+    let mut stderr_truncated = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
     loop {
-        match channel.wait().await {
+        let message = match tokio::time::timeout_at(deadline, channel.wait()).await {
+            Ok(message) => message,
+            Err(_) => {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                return Err("Copy timed out; remote outcome unknown".to_string());
+            }
+        };
+        match message {
             Some(ChannelMsg::Data { data }) => {
                 for line in String::from_utf8_lossy(&data).lines() {
                     if !line.trim().is_empty() {
@@ -1796,7 +1835,7 @@ pub async fn session_copy_file(session: &SshSession, session_id: &str, src: &str
             Some(ChannelMsg::ExtendedData { data, ext }) if ext == 1 => {
                 for line in String::from_utf8_lossy(&data).lines() {
                     if !line.trim().is_empty() {
-                        stderr.push_str(line);
+                        append_bounded_output(&mut stderr, line.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                         let _ = app_handle.emit("copy-progress", serde_json::json!({"sessionId": session_id, "line": line, "status": "error"}));
                     }
                 }
@@ -1810,20 +1849,29 @@ pub async fn session_copy_file(session: &SshSession, session_id: &str, src: &str
                 return Ok(());
             }
             Some(ChannelMsg::Eof) => {}
-            None => return Err("Connection lost during copy".to_string()),
+            Some(ChannelMsg::Close) | None => return Err("Connection closed before copy exit status was received".to_string()),
             _ => {}
         }
     }
 }
 
 pub async fn session_copy_dir(session: &SshSession, session_id: &str, src: &str, dst: &str, app_handle: &AppHandle) -> Result<(), String> {
-    let cmd = format!("cp -rvT '{}' '{}' 2>&1", src.replace('\'', "'\\''"), dst.replace('\'', "'\\''"));
+    let cmd = format!("cp -rvT -- '{}' '{}' 2>&1", src.replace('\'', "'\\''"), dst.replace('\'', "'\\''"));
     let _ = app_handle.emit("copy-progress", serde_json::json!({"sessionId": session_id, "line": format!("$ {}", cmd), "status": "copying"}));
     // 权限模型 v8：统一 sudo 包装
     let (mut channel, _) = session_exec_channel(session, &cmd).await?;
     let mut stderr = String::new();
+    let mut stderr_truncated = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
     loop {
-        match channel.wait().await {
+        let message = match tokio::time::timeout_at(deadline, channel.wait()).await {
+            Ok(message) => message,
+            Err(_) => {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), channel.close()).await;
+                return Err("Copy timed out; remote outcome unknown".to_string());
+            }
+        };
+        match message {
             Some(ChannelMsg::Data { data }) => {
                 for line in String::from_utf8_lossy(&data).lines() {
                     if !line.trim().is_empty() {
@@ -1834,7 +1882,7 @@ pub async fn session_copy_dir(session: &SshSession, session_id: &str, src: &str,
             Some(ChannelMsg::ExtendedData { data, ext }) if ext == 1 => {
                 for line in String::from_utf8_lossy(&data).lines() {
                     if !line.trim().is_empty() {
-                        stderr.push_str(line);
+                        append_bounded_output(&mut stderr, line.as_bytes(), MAX_EXEC_STREAM_BYTES, &mut stderr_truncated);
                         let _ = app_handle.emit("copy-progress", serde_json::json!({"sessionId": session_id, "line": line, "status": "error"}));
                     }
                 }
@@ -1848,22 +1896,21 @@ pub async fn session_copy_dir(session: &SshSession, session_id: &str, src: &str,
                 return Ok(());
             }
             Some(ChannelMsg::Eof) => {}
-            None => return Err("Connection lost during copy".to_string()),
+            Some(ChannelMsg::Close) | None => return Err("Connection closed before copy exit status was received".to_string()),
             _ => {}
         }
     }
 }
 
 pub async fn session_set_permissions(session: &SshSession, path: &str, mode: &str) -> Result<(), String> {
-    let cmd = format!("chmod {} '{}'", mode, path.replace('\'', "'\\''"));
+    let cmd = chmod_command(mode, &[path])?;
     let (_, stderr, code) = session_exec_with_output(session, &cmd, 10).await?;
     if code != 0 { Err(format!("chmod error: {}", stderr.trim())) } else { Ok(()) }
 }
 
 pub async fn session_set_permissions_batch(session: &SshSession, paths: &[String], mode: &str) -> Result<(), String> {
     if paths.is_empty() { return Ok(()); }
-    let escaped: Vec<String> = paths.iter().map(|p| format!("'{}'", p.replace('\'', "'\\''"))).collect();
-    let cmd = format!("chmod {} {}", mode, escaped.join(" "));
+    let cmd = chmod_command(mode, &paths.iter().map(String::as_str).collect::<Vec<_>>())?;
     let (_, stderr, code) = session_exec_with_output(session, &cmd, 10).await?;
     if code != 0 { Err(format!("chmod error: {}", stderr.trim())) } else { Ok(()) }
 }
@@ -1884,11 +1931,12 @@ pub async fn session_check_space(session: &SshSession, path: &str) -> Result<Str
     );
     channel.exec(true, cmd).await.map_err(|e| format!("Exec failed: {}", e))?;
     let mut output = String::new();
+    let mut output_truncated = false;
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(10);
     loop {
         tokio::select! {
             msg = channel.wait() => match msg {
-                Some(ChannelMsg::Data { data }) => output.push_str(&String::from_utf8_lossy(&data)),
+                Some(ChannelMsg::Data { data }) => append_bounded_output(&mut output, &data, MAX_EXEC_STREAM_BYTES, &mut output_truncated),
                 Some(ChannelMsg::ExitStatus { .. }) | Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
                 _ => {}
             },
@@ -2047,7 +2095,7 @@ pub async fn session_exec_channel(
     Ok((channel, needs_sudo))
 }
 
-fn append_bounded_output(buffer: &mut String, data: &[u8], cap: usize, truncated: &mut bool) {
+pub(crate) fn append_bounded_output(buffer: &mut String, data: &[u8], cap: usize, truncated: &mut bool) {
     let text = String::from_utf8_lossy(data);
     let remaining = cap.saturating_sub(buffer.len());
     if text.len() <= remaining {
@@ -2262,18 +2310,7 @@ pub async fn session_write_file_bytes(session: &SshSession, path: &str, content:
             // SFTP 会话打不开 → 落到 exec 兜底
         }
     }
-    // 2) 兜底：base64 解码写入唯一临时文件后 mv 覆盖目标。
-    //    mv/rename 只要求目标【目录】可写（/tmp 等对所有用户可写），不检查
-    //    目标文件属主/权限 → 即使执行者非 root 也能覆盖 root 属主残留，
-    //    且不依赖 sudoers 白名单放行 bash/base64。
-    use base64::Engine as _;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(content);
-    let safe_path = path.replace('\'', "'\\''");
-    let inner = format!(
-        "echo {} | base64 -d > '/tmp/.leepanel-write-$$' && mv -f '/tmp/.leepanel-write-$$' '{}' || rm -f '/tmp/.leepanel-write-$$'",
-        b64, safe_path
-    );
-    let cmd = format!("bash -c \"{}\"", inner);
+    let cmd = write_file_fallback_command(path, content)?;
     let (_, stderr, code) = session_exec_with_output(session, &cmd, 10).await?;
     if code != 0 {
         return Err(format!("Failed to write file via exec: {}", stderr.trim()));
@@ -2346,6 +2383,79 @@ pub async fn session_disconnect(session: &SshSession) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn file_preview_stops_reading_at_limit_even_for_infinite_input() {
+        let preview = read_file_preview(tokio::io::repeat(b'x')).await.unwrap();
+        assert_eq!(preview.len(), MAX_FILE_PREVIEW_BYTES as usize);
+        assert!(preview.bytes().all(|byte| byte == b'x'));
+        assert_eq!(read_file_preview(&b"small"[..]).await.unwrap(), "small");
+    }
+
+    #[tokio::test]
+    async fn upload_retry_overwrites_requested_offset_without_appending() {
+        let mut file = Cursor::new(b"first-----tail".to_vec());
+        write_chunk_at(&mut file, b"chunk", 5).await.unwrap();
+        write_chunk_at(&mut file, b"chunk", 5).await.unwrap();
+        assert_eq!(file.into_inner(), b"firstchunktail");
+    }
+
+    #[test]
+    fn chmod_rejects_shell_and_option_injection() {
+        for mode in ["", "777; id", "755\nwhoami", "$(id)", "`id`", "-R", "--reference=/etc/passwd", "888", "77777", "u+rwx"] {
+            assert!(chmod_command(mode, &["/tmp/file"]).is_err(), "accepted {mode:?}");
+        }
+        assert_eq!(chmod_command("0644", &["-R", "a'b"]).unwrap(), "chmod 0644 -- '-R' 'a'\\''b'");
+        assert!(chmod_command("644", &["bad\0path"]).is_err());
+    }
+
+    #[test]
+    fn archives_reject_invalid_scope_and_unknown_format() {
+        assert!(compress_command(&[], "out", "zip").is_err());
+        assert!(compress_command(&["/a/file".into(), "/b/other".into()], "out", "zip").is_err());
+        assert!(compress_command(&["/tmp/..".into()], "out", "zip").is_err());
+        assert!(compress_command(&["/tmp/file".into()], "out", "zip; id").is_err());
+        assert!(extract_command("file.rar", "/tmp").is_err());
+    }
+
+    // These tests exercise a real POSIX shell on Linux CI, not just quoting
+    // string snapshots. No SSH connection or production filesystem is used.
+    #[cfg(unix)]
+    fn run_shell(script: &str) -> std::process::Output {
+        std::process::Command::new("bash").arg("-c").arg(script).output().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_arguments_survive_both_shell_parsing_layers() {
+        let name = "-file'\"$(printf SUBSTITUTED)`printf SUBSTITUTED`.txt";
+        let output = "-out'\"$(printf SUBSTITUTED)`printf SUBSTITUTED`.zip";
+        let command = compress_command(&[format!("./{name}")], output, "zip").unwrap();
+        let script = format!("zip() {{ printf '%s\\n' \"$@\"; }}; export -f zip; {command}");
+        let result = run_shell(&script);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(String::from_utf8(result.stdout).unwrap(), format!("-r\n./{output}\n--\n./{name}\n"));
+
+        let command = extract_command(output, "dir'\"$(printf SUBSTITUTED)").unwrap();
+        let result = run_shell(&format!("unzip() {{ printf '%s\\n' \"$@\"; }}; {command}"));
+        assert!(result.status.success());
+        assert_eq!(String::from_utf8(result.stdout).unwrap(), format!("-o\n./{output}\n-d\ndir'\"$(printf SUBSTITUTED)\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_write_preserves_literal_path_and_reports_failed_write() {
+        let dir = std::env::temp_dir().join(format!("leepanel-ssh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("quote'\"$(printf SUBSTITUTED)`printf SUBSTITUTED`");
+        let result = run_shell(&write_file_fallback_command(target.to_str().unwrap(), b"hello\0bytes").unwrap());
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello\0bytes");
+        let missing_parent = dir.join("missing/file");
+        assert!(!run_shell(&write_file_fallback_command(missing_parent.to_str().unwrap(), b"data").unwrap()).status.success());
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     // ===== parse_curl_progress =====
 
